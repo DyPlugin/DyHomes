@@ -6,7 +6,7 @@
 
 DyHomes is a command-based homes plugin for survival, SMP and economy servers. Players set homes and return to them, server owners create warps and a spawn, and everything stays light: no GUI, no database server, one JAR for every server build.
 
-DyHomes combines named homes with rank limits, public homes, /back, warps, spawn handling, destination safety checks, DyClaim trust support, web-map markers and optional prices with a familiar command-based workflow. **Version 1.0.0** is the first stable release. It adds public homes, `/back`, importing from HuskHomes and warp markers on BlueMap, Dynmap and squaremap.
+DyHomes combines named homes with rank limits, public homes, /back, warps, spawn handling, destination safety checks, DyClaim trust support, web-map markers and optional prices with a familiar command-based workflow. **Version 1.1.0** adds teleport requests between players with `/tpa` and `/tpahere`.
 
 ---
 
@@ -22,6 +22,8 @@ DyHomes combines named homes with rank limits, public homes, /back, warps, spawn
 
 **Share a home.** `/publichome <name>` opens a home to everyone; others find it with `/phomes` and visit it with `/phome <player:home>`. The owner's DyClaim trust still applies, so a public home inside someone else's claim stays closed if the owner loses access.
 
+**Teleport requests.** `/tpa <player>` asks to go to a player and `/tpahere <player>` asks them to come to you; they answer with a click. The usual warmup, safety check, cooldown and price apply, and `/back` works afterwards. With EssentialsX installed, its `/tpa` keeps working unless you set `tpa.enabled: true`.
+
 **Never lost.** `/back` returns to where you last teleported from or died, with its own cooldown and price.
 
 **Easy switch.** `/dyhomes import essentials` copies homes, warps and the spawn from EssentialsX, and `/dyhomes import huskhomes` copies homes (including public ones) and warps from a HuskHomes SQLite database. Nothing already in DyHomes is replaced, and the other plugin's files are only read.
@@ -36,11 +38,11 @@ DyHomes combines named homes with rank limits, public homes, /back, warps, spawn
 
 | Server | JAR |
 | --- | --- |
-| Bukkit, Spigot, Paper, Purpur, Folia | `DyHomes-1.0.0.jar` |
+| Bukkit, Spigot, Paper, Purpur, Folia | `DyHomes-1.1.0.jar` |
 
 Java 17 bytecode; use the Java runtime your server needs. Release listing: Minecraft 1.20.x through 26.x. The live checks for this release used Purpur 1.20.4, Folia 1.20.4, Paper 26.2 and Spigot 26.3; see the [verification record](docs/verification.md).
 
-[Downloads](https://github.com/DyPlugin/DyHomes/releases/tag/1.0.0) · [Changelog](CHANGELOG.md)
+[Downloads](https://github.com/DyPlugin/DyHomes/releases/tag/1.1.0) · [Changelog](CHANGELOG.md)
 
 ## Commands
 
@@ -55,6 +57,10 @@ Java 17 bytecode; use the Java runtime your server needs. Release listing: Minec
 | `/warps` | `/warplar` | List the warps |
 | `/spawn` | `/spawn` | Teleport to the spawn |
 | `/back` | `/geri` | Return to where you last teleported from or died |
+| `/tpa <player>` | `/tpa` | Ask to teleport to a player |
+| `/tpahere <player>` | `/tpaburaya` | Ask a player to come to you |
+| `/tpaccept [player]`, `/tpdeny [player]` | `/tpkabul`, `/tpreddet` | Answer a request |
+| `/tpacancel`, `/tpatoggle` | `/tpaiptal`, `/tpakapat` | Withdraw your request, or turn incoming requests off or on |
 | `/publichome <name>` | `/evpaylas` | Open one of your homes to everyone, or close it again |
 | `/phome <player:home>` | `/acikev` | Visit a public home |
 | `/phomes [player]` | `/acikevler` | List public homes; names are clickable |
@@ -81,6 +87,7 @@ Java 17 bytecode; use the Java runtime your server needs. Release listing: Minec
 | `dyhomes.warp.<name>` | not set | One warp, when `warps.per-warp-permission` is on |
 | `dyhomes.spawn` | true | `/spawn` |
 | `dyhomes.back` | true | `/back` |
+| `dyhomes.tpa`, `dyhomes.tpahere`, `dyhomes.tpatoggle` | true | Teleport requests |
 | `dyhomes.publichome` | true | `/publichome` for your own homes |
 | `dyhomes.phome` | true | `/phome`, `/phomes` |
 | `dyhomes.bypass.public-limit` | op | Open any number of homes to everyone |
@@ -125,7 +132,7 @@ Missing settings and message keys are added on start and reload without touching
 gradle clean build
 ```
 
-Gradle 9.1 with Java 21 or 25. The JAR is `build/libs/DyHomes-1.0.0.jar`. Tests use JUnit and Mockito and are not part of the JAR.
+Gradle 9.1 with Java 21 or 25. The JAR is `build/libs/DyHomes-1.1.0.jar`. Tests use JUnit and Mockito and are not part of the JAR.
 
 ## License
 
@@ -133,7 +140,7 @@ DyHomes Source-Available License 1.0, the same terms as DyClaim, DyRTP and DyDis
 
 ## Get started
 
-1. Put `DyHomes-1.0.0.jar` in `plugins/` and start the server.
+1. Put `DyHomes-1.1.0.jar` in `plugins/` and start the server.
 2. Stand where players should arrive and run `/setspawn`; create warps with `/setwarp <name>`.
 3. Coming from EssentialsX or HuskHomes? Run `/dyhomes import essentials` or `/dyhomes import huskhomes` once.
 4. Adjust `config.yml` (limits, warmup, cooldowns, prices) and run `/dyhomes reload`.

@@ -3,7 +3,7 @@ version: ${version}
 main: dev.dyhomes.DyHomes
 api-version: '1.20'
 folia-supported: true
-description: Homes, public homes, /back, warps and spawn in one light plugin, with DyClaim support and English, Turkish, German, Spanish and Russian messages.
+description: Homes, public homes, /tpa, /back, warps and spawn in one light plugin, with DyClaim support and English, Turkish, German, Spanish and Russian messages.
 author: Claww
 website: https://github.com/DyPlugin/DyHomes
 softdepend:
@@ -66,6 +66,30 @@ commands:
     description: Set the spawn where you stand
     usage: /<command>
     aliases: [spawnayarla]
+  tpa:
+    description: Ask to teleport to a player
+    usage: /<command> <player>
+    aliases: [tpask, isinlanistek]
+  tpahere:
+    description: Ask a player to teleport to you
+    usage: /<command> <player>
+    aliases: [tpaburaya]
+  tpaccept:
+    description: Accept a teleport request
+    usage: /<command> [player]
+    aliases: [tpyes, tpkabul]
+  tpdeny:
+    description: Deny a teleport request
+    usage: /<command> [player]
+    aliases: [tpno, tpreddet]
+  tpacancel:
+    description: Withdraw your teleport request
+    usage: /<command>
+    aliases: [tpaiptal]
+  tpatoggle:
+    description: Turn incoming teleport requests off or on
+    usage: /<command>
+    aliases: [tptoggle, tpakapat]
   dyhomes:
     description: DyHomes help, language, reload and import
     usage: /<command> [help|language|reload|import]
@@ -90,6 +114,15 @@ permissions:
   dyhomes.bypass.public-limit:
     description: Open any number of homes to everyone.
     default: op
+  dyhomes.tpa:
+    description: Send /tpa requests and answer them.
+    default: true
+  dyhomes.tpahere:
+    description: Send /tpahere requests.
+    default: true
+  dyhomes.tpatoggle:
+    description: Turn incoming teleport requests off with /tpatoggle.
+    default: true
   dyhomes.warp:
     description: Use /warp and /warps.
     default: true

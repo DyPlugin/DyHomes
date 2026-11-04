@@ -7,7 +7,9 @@ public enum TeleportKind {
     HOME("home", EconomyService.Action.HOME),
     WARP("warp", EconomyService.Action.WARP),
     SPAWN("spawn", EconomyService.Action.SPAWN),
-    BACK("back", EconomyService.Action.BACK);
+    BACK("back", EconomyService.Action.BACK),
+    /** An accepted /tpa or /tpahere; the player who moves pays and gets the cooldown. */
+    TPA("tpa", EconomyService.Action.TPA);
 
     private final String key;
     private final EconomyService.Action action;

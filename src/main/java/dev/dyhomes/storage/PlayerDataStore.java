@@ -36,6 +36,20 @@ public class PlayerDataStore {
     public synchronized void setLanguage(UUID uuid, String language) {
         if (language == null || language.equalsIgnoreCase("auto")) data.set("players." + uuid + ".language", null);
         else data.set("players." + uuid + ".language", language.toLowerCase(Locale.ROOT));
+        save();
+    }
+
+    /** False when the player turned incoming /tpa requests off with /tpatoggle. */
+    public synchronized boolean tpaAccepting(UUID uuid) {
+        return !data.getBoolean("players." + uuid + ".tpa-off", false);
+    }
+
+    public synchronized void setTpaAccepting(UUID uuid, boolean accepting) {
+        data.set("players." + uuid + ".tpa-off", accepting ? null : true);
+        save();
+    }
+
+    private void save() {
         try {
             YamlFiles.save(data, file);
         } catch (IOException exception) {

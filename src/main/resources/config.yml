@@ -58,6 +58,7 @@ cooldown:
   warp: 0
   spawn: 0
   back: 0
+  tpa: 0
   # dyhomes.cooldown.<seconds> permissions replace these values for a player or group; the lowest one wins.
   permission-overrides: true
 
@@ -78,6 +79,17 @@ economy:
     spawn: 0.0
     sethome: 0.0
     back: 0.0
+    tpa: 0.0
+
+tpa:
+  # /tpa, /tpahere, /tpaccept, /tpdeny, /tpacancel and /tpatoggle. The player who moves goes through the usual
+  # warmup, cooldown (cooldown.tpa), price (economy.prices.tpa) and safety check, and can use /back afterwards.
+  # auto: on, unless EssentialsX is installed; then these commands are passed on to EssentialsX. true or false to choose.
+  enabled: auto
+  # Seconds a request stays open: 10-3600.
+  expire-seconds: 60
+  # Allow /tpahere, which asks a player to come to you.
+  here: true
 
 dyclaim:
   # With DyClaim 1.1.0 or later: homes inside someone else's claim follow that claim's trust.

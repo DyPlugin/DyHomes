@@ -54,6 +54,7 @@ public class DyHomes extends JavaPlugin {
     private EconomyService economy;
     private ClaimAccess claims;
     private TeleportService teleports;
+    private dev.dyhomes.teleport.TpaService tpa;
     private SpawnCommands spawnCommands;
     private ModrinthUpdateChecker updateChecker;
     private Object placeholders;
@@ -91,6 +92,10 @@ public class DyHomes extends JavaPlugin {
         register(new BackCommand(this, messages, back, teleports), "back");
         register(warpCommands, "warp", "warps", "setwarp", "delwarp");
         register(spawnCommands, "spawn", "setspawn");
+        tpa = new dev.dyhomes.teleport.TpaService();
+        dev.dyhomes.command.TpaCommands tpaCommands = new dev.dyhomes.command.TpaCommands(this, messages, teleports, tpa, playerData);
+        register(tpaCommands, "tpa", "tpahere", "tpaccept", "tpdeny", "tpacancel", "tpatoggle");
+        getServer().getPluginManager().registerEvents(tpaCommands, this);
         register(new DyHomesCommand(this, messages, playerData, homes, warps, spawns, publicHomes), "dyhomes");
 
         getServer().getPluginManager().registerEvents(new PlayerListener(this, teleports, homes, spawnCommands, back), this);
@@ -187,6 +192,7 @@ public class DyHomes extends JavaPlugin {
     public TeleportService teleports() { return teleports; }
     public PublicHomeIndex publicHomes() { return publicHomes; }
     public BackService back() { return back; }
+    public dev.dyhomes.teleport.TpaService tpa() { return tpa; }
     public MapService maps() { return maps; }
     public Location spawnLocation() { return spawnCommands == null ? null : spawnCommands.spawnLocation(); }
 
@@ -254,16 +260,17 @@ public class DyHomes extends JavaPlugin {
             YamlConfiguration existing = new YamlConfiguration();
             existing.load(file);
             YamlConfiguration defaults = YamlConfiguration.loadConfiguration(new InputStreamReader(input, StandardCharsets.UTF_8));
-            YamlConfiguration stock = legacy(fileName);
-            if (copyMissing(defaults, existing, stock)) existing.save(file);
+            boolean changed = copyMissing(defaults, existing, legacy(fileName, "1.0.0-BETA"));
+            changed |= copyMissing(defaults, existing, legacy(fileName, "1.0.0"));
+            if (changed) existing.save(file);
         } catch (Exception exception) {
             getLogger().warning("Could not add missing message keys to " + fileName + ": " + exception.getMessage());
         }
     }
 
-    /** The bundled 1.0.0-BETA text of a message file, used to recognise texts nobody edited. */
-    private YamlConfiguration legacy(String fileName) {
-        try (InputStream input = getResource("legacy/" + fileName.replace(".yml", "-1.0.0-BETA.yml"))) {
+    /** The bundled text of a message file from an older release, used to recognise texts nobody edited. */
+    private YamlConfiguration legacy(String fileName, String version) {
+        try (InputStream input = getResource("legacy/" + fileName.replace(".yml", "-" + version + ".yml"))) {
             if (input == null) return new YamlConfiguration();
             return YamlConfiguration.loadConfiguration(new InputStreamReader(input, StandardCharsets.UTF_8));
         } catch (Exception exception) {
@@ -273,7 +280,7 @@ public class DyHomes extends JavaPlugin {
 
     /**
      * Adds keys that are new in this version. A text is only replaced when it is still exactly the stock text of
-     * 1.0.0-BETA (for example a help list that now has more commands); edited texts are never changed.
+     * an older release (for example a help list that now has more commands); edited texts are never changed.
      */
     static boolean copyMissing(ConfigurationSection defaults, ConfigurationSection target, ConfigurationSection stock) {
         boolean changed = false;

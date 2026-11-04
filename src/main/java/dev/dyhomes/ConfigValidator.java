@@ -18,8 +18,11 @@ final class ConfigValidator {
         bounded(config, "warmup.seconds", 0, 3600);
         bounded(config, "safety.max-fall", 0, 64);
         bounded(config, "public-homes.max-per-player", 0, 100000);
-        for (String kind : Set.of("home", "warp", "spawn", "back")) bounded(config, "cooldown." + kind, 0, Integer.MAX_VALUE);
-        for (String action : Set.of("home", "warp", "spawn", "sethome", "back")) price(config, "economy.prices." + action);
+        for (String kind : Set.of("home", "warp", "spawn", "back", "tpa")) bounded(config, "cooldown." + kind, 0, Integer.MAX_VALUE);
+        for (String action : Set.of("home", "warp", "spawn", "sethome", "back", "tpa")) price(config, "economy.prices." + action);
+        bounded(config, "tpa.expire-seconds", 10, 3600);
+        if (config.contains("tpa.enabled") && !(config.get("tpa.enabled") instanceof Boolean) && !"auto".equals(config.getString("tpa.enabled")))
+            invalid("tpa.enabled", "expected auto, true or false");
         stringList(config, "homes.disabled-worlds");
         stringList(config, "back.disabled-worlds");
         for (String path : Set.of("dyclaim.set-right", "dyclaim.use-right")) {
@@ -27,6 +30,7 @@ final class ConfigValidator {
                     .contains(config.getString(path, ""))) invalid(path, "expected a DyClaim right such as build or teleport");
         }
         for (String key : config.getKeys(true)) {
+            if (key.equals("tpa.enabled")) continue;
             if ((key.endsWith(".enabled") || key.endsWith("-permission") || key.startsWith("spawn.") || key.startsWith("maps.")
                     || key.startsWith("back.on-")
                     || key.endsWith(".check") || key.endsWith("-overrides"))
