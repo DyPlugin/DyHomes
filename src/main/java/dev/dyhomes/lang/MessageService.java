@@ -23,6 +23,11 @@ public class MessageService {
     private final PlayerDataStore playerDataStore;
     private final Map<Language, FileConfiguration> messages = new HashMap<>();
     private final Map<Language, FileConfiguration> bundledMessages = new HashMap<>();
+    // Settings read on every message, cached on reload instead of being looked up in config.yml each time.
+    private volatile String defaultSetting = "auto";
+    private volatile boolean savePlayerChoice = true;
+    private volatile boolean usePlayerLocale = true;
+    private volatile String prefix = "&7[&6DyHomes&7]";
 
     public MessageService(DyHomes plugin, PlayerDataStore playerDataStore) {
         this.plugin = plugin;
@@ -31,6 +36,10 @@ public class MessageService {
     }
 
     public void reload() {
+        defaultSetting = plugin.getConfig().getString("language.default", "auto");
+        savePlayerChoice = plugin.getConfig().getBoolean("language.save-player-choice", true);
+        usePlayerLocale = plugin.getConfig().getBoolean("language.use-player-locale", true);
+        prefix = plugin.getConfig().getString("prefix", "&7[&6DyHomes&7]");
         messages.clear();
         bundledMessages.clear();
         for (Language language : Language.values()) {
@@ -40,18 +49,18 @@ public class MessageService {
     }
 
     public Language language(CommandSender sender) {
-        String defaultSetting = plugin.getConfig().getString("language.default", "auto");
+        String defaultSetting = this.defaultSetting;
         Language fallback = Language.fromCode(defaultSetting, Language.EN);
         if (!"auto".equalsIgnoreCase(defaultSetting)) {
             return fallback;
         }
         if (sender instanceof Player player) {
             String saved = playerDataStore.getLanguage(player.getUniqueId());
-            if (plugin.getConfig().getBoolean("language.save-player-choice", true)
+            if (savePlayerChoice
                     && saved != null && !"auto".equalsIgnoreCase(saved)) {
                 return Language.fromCode(saved, fallback);
             }
-            if (plugin.getConfig().getBoolean("language.use-player-locale", true)) {
+            if (usePlayerLocale) {
                 // The client locale (for example de_de) picks a bundled language; others fall back to English.
                 String locale = player.getLocale();
                 if (locale != null && locale.length() >= 2) {
@@ -68,10 +77,11 @@ public class MessageService {
     }
 
     public String get(CommandSender sender, String path, Map<String, String> placeholders) {
-        FileConfiguration file = messages.getOrDefault(language(sender), messages.get(Language.EN));
+        Language language = language(sender);
+        FileConfiguration file = messages.getOrDefault(language, messages.get(Language.EN));
         String text = file.getString(path);
         if (text == null) {
-            FileConfiguration bundled = bundledMessages.getOrDefault(language(sender), bundledMessages.get(Language.EN));
+            FileConfiguration bundled = bundledMessages.getOrDefault(language, bundledMessages.get(Language.EN));
             text = bundled.getString(path);
         }
         if (text == null) {
@@ -92,10 +102,11 @@ public class MessageService {
     }
 
     public List<String> getList(CommandSender sender, String path) {
-        FileConfiguration file = messages.getOrDefault(language(sender), messages.get(Language.EN));
+        Language language = language(sender);
+        FileConfiguration file = messages.getOrDefault(language, messages.get(Language.EN));
         List<String> list = file.getStringList(path);
         if (list.isEmpty()) {
-            FileConfiguration bundled = bundledMessages.getOrDefault(language(sender), bundledMessages.get(Language.EN));
+            FileConfiguration bundled = bundledMessages.getOrDefault(language, bundledMessages.get(Language.EN));
             list = bundled.getStringList(path);
         }
         if (list.isEmpty()) {
@@ -118,14 +129,14 @@ public class MessageService {
     }
 
     public Map<String, String> basePlaceholders() {
-        return Map.of("{prefix}", plugin.getConfig().getString("prefix", "&7[&6DyHomes&7]"));
+        return Map.of("{prefix}", prefix);
     }
 
+    /** Replaces {prefix} and the given placeholders; a given {prefix} wins over the configured one. */
     public String apply(String text, Map<String, String> placeholders) {
-        Map<String, String> all = new HashMap<>(basePlaceholders());
-        all.putAll(placeholders);
         String result = text;
-        for (Map.Entry<String, String> entry : all.entrySet()) {
+        if (!placeholders.containsKey("{prefix}") && result.contains("{prefix}")) result = result.replace("{prefix}", prefix);
+        for (Map.Entry<String, String> entry : placeholders.entrySet()) {
             result = result.replace(entry.getKey(), entry.getValue());
         }
         return result;

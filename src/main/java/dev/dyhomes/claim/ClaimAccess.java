@@ -19,6 +19,11 @@ public class ClaimAccess {
 
     private final DyHomes plugin;
     private volatile boolean warnedMissingApi;
+    /** DyClaim's API methods, looked up once per DyClaim instance instead of on every check. */
+    private volatile Api cached;
+
+    private record Api(Plugin owner, Method isAvailable, Method getClaimAt, Method allows) {
+    }
 
     public ClaimAccess(DyHomes plugin) {
         this.plugin = plugin;
@@ -48,20 +53,30 @@ public class ClaimAccess {
         return check(player.getUniqueId(), location, right);
     }
 
+    private Api api(Plugin dyClaim) throws ClassNotFoundException, NoSuchMethodException {
+        Api api = cached;
+        if (api != null && api.owner() == dyClaim) return api;
+        ClassLoader loader = dyClaim.getClass().getClassLoader();
+        Class<?> type = Class.forName("dev.dyclaim.api.DyClaimAPI", true, loader);
+        Class<?> claimType = Class.forName("dev.dyclaim.api.Claim", true, loader);
+        api = new Api(dyClaim, type.getMethod("isAvailable"), type.getMethod("getClaimAt", Location.class),
+                claimType.getMethod("allows", UUID.class, String.class));
+        cached = api;
+        return api;
+    }
+
     Result check(UUID subject, Location location, String right) {
         if (!plugin.getConfig().getBoolean("dyclaim.enabled", true)) return Result.ALLOWED;
         Plugin dyClaim = plugin.getServer().getPluginManager().getPlugin("DyClaim");
         if (dyClaim == null) return Result.ALLOWED;
         if (!dyClaim.isEnabled()) return Result.UNAVAILABLE;
         try {
-            Class<?> api = Class.forName("dev.dyclaim.api.DyClaimAPI", true, dyClaim.getClass().getClassLoader());
-            if (!Boolean.TRUE.equals(api.getMethod("isAvailable").invoke(null))) return Result.UNAVAILABLE;
-            Object found = api.getMethod("getClaimAt", Location.class).invoke(null, location);
+            Api api = api(dyClaim);
+            if (!Boolean.TRUE.equals(api.isAvailable.invoke(null))) return Result.UNAVAILABLE;
+            Object found = api.getClaimAt.invoke(null, location);
             if (!(found instanceof Optional<?> optional)) return Result.UNAVAILABLE;
             if (optional.isEmpty()) return Result.ALLOWED;
-            Class<?> claimType = Class.forName("dev.dyclaim.api.Claim", true, dyClaim.getClass().getClassLoader());
-            Method allows = claimType.getMethod("allows", UUID.class, String.class);
-            Object allowed = allows.invoke(optional.get(), subject, right);
+            Object allowed = api.allows.invoke(optional.get(), subject, right);
             if (!(allowed instanceof Boolean value)) return Result.UNAVAILABLE;
             return value ? Result.ALLOWED : Result.DENIED;
         } catch (ClassNotFoundException | NoSuchMethodException missing) {

@@ -1,17 +1,23 @@
 package dev.dyhomes.storage;
 
 import dev.dyhomes.model.SavedLocation;
+import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.Locale;
+import java.util.Map;
+import java.util.TreeMap;
 import java.util.logging.Logger;
 
-/** The server spawn set with /setspawn, in spawn.yml. */
+/** The server spawn set with /setspawn, and with spawn.per-world one spawn per world, in spawn.yml. */
 public class SpawnStore {
     private final File file;
     private final Logger logger;
     private volatile SavedLocation spawn;
+    /** Spawns per world, by lower-case world name. */
+    private volatile Map<String, SavedLocation> worlds = Map.of();
     private volatile boolean locked;
 
     public SpawnStore(File dataFolder, Logger logger) {
@@ -22,7 +28,15 @@ public class SpawnStore {
 
     public synchronized void reload() {
         try {
-            spawn = SavedLocation.read(YamlFiles.load(file).getConfigurationSection("spawn"));
+            YamlConfiguration data = YamlFiles.load(file);
+            spawn = SavedLocation.read(data.getConfigurationSection("spawn"));
+            Map<String, SavedLocation> loaded = new TreeMap<>();
+            ConfigurationSection section = data.getConfigurationSection("worlds");
+            if (section != null) for (String key : section.getKeys(false)) {
+                SavedLocation location = SavedLocation.read(section.getConfigurationSection(key));
+                if (location != null) loaded.put(location.world().toLowerCase(Locale.ROOT), location);
+            }
+            worlds = Map.copyOf(loaded);
             locked = false;
         } catch (Exception exception) {
             locked = true;
@@ -35,11 +49,36 @@ public class SpawnStore {
         return spawn;
     }
 
+    /** The spawn of one world (spawn.per-world), or null. */
+    public SavedLocation worldSpawn(String world) {
+        return world == null ? null : worlds.get(world.toLowerCase(Locale.ROOT));
+    }
+
+    /** True when a spawn was set with /setspawn, for the server or for any world. */
+    public boolean anySet() {
+        return spawn != null || !worlds.isEmpty();
+    }
+
     public synchronized void set(SavedLocation location) throws IOException {
         if (locked) throw new IOException("spawn.yml is unreadable");
-        YamlConfiguration data = new YamlConfiguration();
-        location.write(data.createSection("spawn"));
-        YamlFiles.save(data, file);
+        write(location, worlds);
         spawn = location;
+    }
+
+    /** Sets the spawn of the location's world. */
+    public synchronized void setWorld(SavedLocation location) throws IOException {
+        if (locked) throw new IOException("spawn.yml is unreadable");
+        Map<String, SavedLocation> changed = new TreeMap<>(worlds);
+        changed.put(location.world().toLowerCase(Locale.ROOT), location);
+        write(spawn, changed);
+        worlds = Map.copyOf(changed);
+    }
+
+    private void write(SavedLocation global, Map<String, SavedLocation> perWorld) throws IOException {
+        YamlConfiguration data = new YamlConfiguration();
+        if (global != null) global.write(data.createSection("spawn"));
+        for (Map.Entry<String, SavedLocation> entry : new TreeMap<>(perWorld).entrySet())
+            entry.getValue().write(data.createSection("worlds." + entry.getKey().replace('.', '_'))); // The world name is inside.
+        YamlFiles.save(data, file);
     }
 }

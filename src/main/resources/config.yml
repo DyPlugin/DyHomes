@@ -17,6 +17,20 @@ homes:
   default-limit: 3
   # Worlds where /sethome is not allowed, for example [world_nether, events]. Existing homes there still work.
   disabled-worlds: []
+  # /renamehome <old> <new>. Public and shared homes stay public and shared.
+  rename: true
+  descriptions:
+    # /homedesc <home> [text] adds a line shown when hovering over the home in /homes.
+    enabled: true
+    # Longest description, in characters: 1-256.
+    max-length: 64
+
+home-sharing:
+  # /homeinvite <player> <home> shares one home with one player, who then uses /home <owner>:<home>.
+  # /homeuninvite takes it back. The owner's DyClaim access still decides whether the home can be used.
+  enabled: true
+  # Players one home can be shared with: 1-1000.
+  max-per-home: 10
 
 public-homes:
   # Players can open their homes to everyone with /publichome; others visit them with /phome.
@@ -35,6 +49,10 @@ back:
 warps:
   # If true, each warp also needs dyhomes.warp.<name> (or dyhomes.warp.*). Players only see the warps they may use.
   per-warp-permission: false
+  # /setwarp <name> <category> puts a warp in a category; /warps then lists the categories and /warps <category> one of them.
+  categories: true
+  # Apply the optional 'price' and 'permission' of a warp in warps.yml. The price replaces economy.prices.warp for that warp.
+  custom-settings: true
 
 spawn:
   # Teleport new players to the spawn set with /setspawn.
@@ -45,6 +63,9 @@ spawn:
   use-world-spawn: true
   # /setspawn also moves the vanilla world spawn (compass, new chunks loaded around it).
   set-world-spawn: true
+  # Each world has its own spawn: /setspawn sets the spawn of the world you stand in, and /spawn and respawning lead to the
+  # spawn of the player's world. Worlds without one use the server spawn (the first one set).
+  per-world: false
 
 warmup:
   # Seconds before a teleport; 0 teleports at once. dyhomes.bypass.warmup skips it.
@@ -90,6 +111,10 @@ tpa:
   expire-seconds: 60
   # Allow /tpahere, which asks a player to come to you.
   here: true
+  # Allow /tpaall (dyhomes.tpaall), which asks every online player to come to you. Needs 'here' too.
+  all: true
+  # Seconds a player waits between sending requests; 0 is no wait. dyhomes.bypass.cooldown skips it.
+  request-cooldown: 0
 
 dyclaim:
   # With DyClaim 1.1.0 or later: homes inside someone else's claim follow that claim's trust.

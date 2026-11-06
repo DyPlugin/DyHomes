@@ -55,6 +55,15 @@ public class TeleportService {
      */
     public void request(Player player, TeleportKind kind, String name, Location destination, String forceCommand, boolean force,
                         UUID claimOwner) {
+        request(player, kind, name, destination, forceCommand, force, claimOwner, null);
+    }
+
+    /**
+     * Like {@link #request(Player, TeleportKind, String, Location, String, boolean, UUID)}; {@code price}, when not
+     * null, replaces the configured price of the kind (a warp with its own price).
+     */
+    public void request(Player player, TeleportKind kind, String name, Location destination, String forceCommand, boolean force,
+                        UUID claimOwner, Double price) {
         cancelSilently(player);
         Map<String, String> values = values(name);
         if (destination == null || destination.getWorld() == null) {
@@ -67,9 +76,9 @@ public class TeleportService {
             messages.send(player, "teleport.cooldown", values);
             return;
         }
-        double price = economy.price(player, kind.action());
-        if (price > 0 && !economy.has(player, price)) {
-            values.put("{cost}", economy.format(price));
+        double cost = price == null ? economy.price(player, kind.action()) : economy.price(player, price.doubleValue());
+        if (cost > 0 && !economy.has(player, cost)) {
+            values.put("{cost}", economy.format(cost));
             messages.send(player, "teleport.not-enough-money", values);
             return;
         }
@@ -85,7 +94,7 @@ public class TeleportService {
                 return;
             }
         }
-        Pending request = new Pending(kind, name, destination.clone(), price);
+        Pending request = new Pending(kind, name, destination.clone(), cost);
         pending.put(player.getUniqueId(), request);
         if (force || !plugin.getConfig().getBoolean("safety.enabled", true)) {
             begin(player, request);
@@ -177,13 +186,19 @@ public class TeleportService {
     }
 
     public boolean hasPending(Player player) {
-        Pending request = pending.get(player.getUniqueId());
-        return request != null && request.start != null;
+        return pendingStart(player) != null;
     }
 
+    /** Where the player stood when their warmup began, or null when no warmup is running. One map lookup. */
     public Location pendingStart(Player player) {
+        if (pending.isEmpty()) return null;
         Pending request = pending.get(player.getUniqueId());
         return request == null ? null : request.start;
+    }
+
+    /** True while any player has a teleport in progress; lets the move listener return at once otherwise. */
+    public boolean anyPending() {
+        return !pending.isEmpty();
     }
 
     /** Cancels a warmup and tells the player why ("move" or "damage"). */

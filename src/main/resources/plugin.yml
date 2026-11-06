@@ -3,7 +3,7 @@ version: ${version}
 main: dev.dyhomes.DyHomes
 api-version: '1.20'
 folia-supported: true
-description: Homes, public homes, /tpa, /back, warps and spawn in one light plugin, with DyClaim support and English, Turkish, German, Spanish and Russian messages.
+description: Homes, public and shared homes, /tpa, /back, warps and spawn in one light plugin, with DyClaim support and English, Turkish, German, Spanish and Russian messages.
 author: Claww
 website: https://github.com/DyPlugin/DyHomes
 softdepend:
@@ -28,6 +28,22 @@ commands:
     description: Delete one of your homes
     usage: /<command> <name>
     aliases: [evsil, deletehome, remhome]
+  renamehome:
+    description: Rename one of your homes
+    usage: /<command> <old> <new>
+    aliases: [evadidegistir, evadi]
+  homedesc:
+    description: Describe one of your homes, shown in /homes
+    usage: /<command> <home> [text]
+    aliases: [evaciklama, homedescription]
+  homeinvite:
+    description: Share one of your homes with a player
+    usage: /<command> <player> <home>
+    aliases: [evdavet, sharehomewith]
+  homeuninvite:
+    description: Stop sharing a home with a player
+    usage: /<command> <player> <home>
+    aliases: [evdavetsil, unsharehome]
   publichome:
     description: Open one of your homes to everyone, or close it again
     usage: /<command> <name>
@@ -48,12 +64,12 @@ commands:
     description: Teleport to a warp
     usage: /<command> [name]
   warps:
-    description: List the warps
-    usage: /<command>
+    description: List the warps or one category
+    usage: /<command> [category]
     aliases: [warplar]
   setwarp:
     description: Create or move a warp
-    usage: /<command> <name>
+    usage: /<command> <name> [category]
     aliases: [warpayarla, warpkur]
   delwarp:
     description: Delete a warp
@@ -61,7 +77,7 @@ commands:
     aliases: [warpsil]
   spawn:
     description: Teleport to the spawn
-    usage: /<command>
+    usage: /<command> [world]
   setspawn:
     description: Set the spawn where you stand
     usage: /<command>
@@ -74,6 +90,10 @@ commands:
     description: Ask a player to teleport to you
     usage: /<command> <player>
     aliases: [tpaburaya]
+  tpaall:
+    description: Ask every online player to teleport to you
+    usage: /<command>
+    aliases: [tpaherkes]
   tpaccept:
     description: Accept a teleport request
     usage: /<command> [player]
@@ -100,7 +120,7 @@ permissions:
     description: Use /home and /homes.
     default: true
   dyhomes.sethome:
-    description: Use /sethome and /delhome for your own homes.
+    description: Use /sethome, /delhome, /renamehome and /homedesc for your own homes.
     default: true
   dyhomes.back:
     description: Use /back.
@@ -113,6 +133,15 @@ permissions:
     default: true
   dyhomes.bypass.public-limit:
     description: Open any number of homes to everyone.
+    default: op
+  dyhomes.homeinvite:
+    description: Share your own homes with /homeinvite and /homeuninvite.
+    default: true
+  dyhomes.tpaall:
+    description: Ask every online player to teleport to you with /tpaall.
+    default: op
+  dyhomes.spawn.world:
+    description: Teleport to another world's spawn with /spawn <world>.
     default: op
   dyhomes.tpa:
     description: Send /tpa requests and answer them.

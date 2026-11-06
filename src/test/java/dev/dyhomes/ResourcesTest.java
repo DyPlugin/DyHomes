@@ -8,6 +8,7 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
@@ -72,6 +73,38 @@ class ResourcesTest {
         config.set("spawn.on-respawn", true);
         config.set("language.default", "fr");
         assertThrows(IllegalArgumentException.class, () -> ConfigValidator.validate(config));
+    }
+
+    @Test void newSettingsDefaultToTheOldBehaviourAndAreValidated() {
+        YamlConfiguration config = resource("config.yml");
+        assertFalse(config.getBoolean("spawn.per-world"), "per-world spawns are off");
+        assertEquals(0, config.getInt("tpa.request-cooldown"), "no request cooldown");
+        for (String[] bad : new String[][]{{"tpa.request-cooldown", "-1"}, {"homes.descriptions.max-length", "0"},
+                {"home-sharing.max-per-home", "0"}}) {
+            YamlConfiguration staged = resource("config.yml");
+            staged.set(bad[0], Integer.parseInt(bad[1]));
+            assertThrows(IllegalArgumentException.class, () -> ConfigValidator.validate(staged), bad[0]);
+        }
+        for (String path : Set.of("homes.rename", "warps.categories", "warps.custom-settings", "tpa.all", "spawn.per-world",
+                "home-sharing.enabled", "homes.descriptions.enabled")) {
+            YamlConfiguration staged = resource("config.yml");
+            assertTrue(staged.isBoolean(path), path);
+            staged.set(path, "yes");
+            assertThrows(IllegalArgumentException.class, () -> ConfigValidator.validate(staged), path);
+        }
+    }
+
+    @Test void newCommandsHaveTurkishAliasesAndPermissions() throws Exception {
+        YamlConfiguration plugin = resource("plugin.yml");
+        Map<String, String> turkish = Map.of("renamehome", "evadidegistir", "homedesc", "evaciklama", "homeinvite", "evdavet",
+                "homeuninvite", "evdavetsil", "tpaall", "tpaherkes");
+        turkish.forEach((command, alias) -> assertTrue(plugin.getStringList("commands." + command + ".aliases").contains(alias), command));
+        // Permission names contain dots, which YamlConfiguration reads as nesting; check the file text instead.
+        String text = new String(java.util.Objects.requireNonNull(getClass().getClassLoader().getResourceAsStream("plugin.yml"))
+                .readAllBytes(), StandardCharsets.UTF_8);
+        for (String permission : Set.of("dyhomes.homeinvite", "dyhomes.tpaall", "dyhomes.spawn.world"))
+            assertTrue(text.contains("\n  " + permission + ":"), permission);
+        assertEquals("/warplar", resource("messages_tr.yml").getString("commands.warps"));
     }
 
     @Test void pluginYmlDeclaresEveryCommandAndFolia() {

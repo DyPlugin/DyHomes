@@ -3,7 +3,6 @@ package dev.dyhomes.storage;
 import org.bukkit.configuration.file.YamlConfiguration;
 
 import java.io.File;
-import java.io.IOException;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.logging.Logger;
@@ -12,15 +11,23 @@ import java.util.logging.Logger;
 public class PlayerDataStore {
     private final File file;
     private final Logger logger;
+    private final DeferredWriter writer;
     private YamlConfiguration data;
 
     public PlayerDataStore(File dataFolder, Logger logger) {
+        this(dataFolder, logger, null);
+    }
+
+    /** With an executor, players.yml is written off the calling thread; null writes at once. */
+    public PlayerDataStore(File dataFolder, Logger logger, java.util.concurrent.Executor io) {
         this.file = new File(dataFolder, "players.yml");
         this.logger = logger;
+        this.writer = new DeferredWriter(file, logger, io);
         reload();
     }
 
     public synchronized void reload() {
+        writer.flush();
         try {
             data = YamlFiles.load(file);
         } catch (Exception exception) {
@@ -50,10 +57,11 @@ public class PlayerDataStore {
     }
 
     private void save() {
-        try {
-            YamlFiles.save(data, file);
-        } catch (IOException exception) {
-            logger.warning("Could not save players.yml: " + exception.getMessage());
-        }
+        writer.submit(data.saveToString());
+    }
+
+    /** Writes a pending change now; called when the plugin stops. */
+    public void flush() {
+        writer.flush();
     }
 }

@@ -6,7 +6,6 @@ import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
 
 import java.io.File;
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -30,16 +29,27 @@ public class PublicHomeIndex {
     private final File file;
     private final Logger logger;
     private final Map<String, Entry> entries = new LinkedHashMap<>();
+    private final DeferredWriter writer;
+    /** The sorted list handed out by {@link #entries()}; rebuilt only after a change. */
+    private List<Entry> sorted;
     private boolean loaded;
 
     public PublicHomeIndex(File dataFolder, Logger logger) {
+        this(dataFolder, logger, null);
+    }
+
+    /** With an executor, public-homes.yml is written off the calling thread; null writes at once. */
+    public PublicHomeIndex(File dataFolder, Logger logger, java.util.concurrent.Executor io) {
         this.file = new File(dataFolder, "public-homes.yml");
         this.logger = logger;
+        this.writer = new DeferredWriter(file, logger, io);
         reload();
     }
 
     public synchronized void reload() {
+        writer.flush();
         entries.clear();
+        sorted = null;
         loaded = file.exists();
         try {
             ConfigurationSection section = YamlFiles.load(file).getConfigurationSection("homes");
@@ -65,11 +75,15 @@ public class PublicHomeIndex {
         return loaded;
     }
 
+    /** Every public home sorted by owner and home name; an unmodifiable list shared until the next change. */
     public synchronized List<Entry> entries() {
-        List<Entry> list = new ArrayList<>(entries.values());
-        list.sort(Comparator.comparing((Entry entry) -> entry.ownerName().toLowerCase(java.util.Locale.ROOT))
-                .thenComparing(entry -> Names.key(entry.home())));
-        return list;
+        if (sorted == null) {
+            List<Entry> list = new ArrayList<>(entries.values());
+            list.sort(Comparator.comparing((Entry entry) -> entry.ownerName().toLowerCase(java.util.Locale.ROOT))
+                    .thenComparing(entry -> Names.key(entry.home())));
+            sorted = List.copyOf(list);
+        }
+        return sorted;
     }
 
     /** Records whether a home is public; non-public or deleted homes are removed. */
@@ -93,6 +107,7 @@ public class PublicHomeIndex {
     }
 
     private void save() {
+        sorted = null;
         YamlConfiguration data = new YamlConfiguration();
         data.createSection("homes");
         int i = 0;
@@ -102,11 +117,12 @@ public class PublicHomeIndex {
             section.set("owner-name", entry.ownerName());
             section.set("home", entry.home());
         }
-        try {
-            YamlFiles.save(data, file);
-            loaded = true;
-        } catch (IOException exception) {
-            logger.warning("Could not save public-homes.yml: " + exception.getMessage());
-        }
+        writer.submit(data.saveToString());
+        loaded = true;
+    }
+
+    /** Writes a pending change now; called when the plugin stops. */
+    public void flush() {
+        writer.flush();
     }
 }

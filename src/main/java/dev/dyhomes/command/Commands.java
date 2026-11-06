@@ -41,15 +41,39 @@ final class Commands {
         return result;
     }
 
-    /** A player by exact online name, then by a name the server has seen before. Null when unknown. */
+    private static final boolean CACHED_PROFILES = hasCachedProfiles();
+
+    /**
+     * A player by exact online name, then by a name the server has seen before. Null when unknown. Online players
+     * and (on Paper) the server's profile cache are asked first; only then are all known players searched, which
+     * reads the whole player list.
+     */
     @SuppressWarnings("deprecation")
     static OfflinePlayer player(String name) {
         Player online = Bukkit.getPlayerExact(name);
         if (online != null) return online;
+        for (Player player : Bukkit.getOnlinePlayers()) if (player.getName().equalsIgnoreCase(name)) return player;
+        if (CACHED_PROFILES) {
+            try {
+                OfflinePlayer cached = Bukkit.getOfflinePlayerIfCached(name);
+                if (cached != null && (cached.hasPlayedBefore() || cached.isOnline())) return cached;
+            } catch (RuntimeException | LinkageError ignored) {
+                // Fall back to the full search below.
+            }
+        }
         for (OfflinePlayer known : Bukkit.getOfflinePlayers()) {
             if (known.getName() != null && known.getName().equalsIgnoreCase(name)) return known;
         }
         return null;
+    }
+
+    private static boolean hasCachedProfiles() {
+        try {
+            Bukkit.class.getMethod("getOfflinePlayerIfCached", String.class);
+            return true;
+        } catch (NoSuchMethodException | LinkageError missing) {
+            return false;
+        }
     }
 
     /**
@@ -64,6 +88,16 @@ final class Commands {
     /** As above; names in {@code highlighted} (public homes) use the list.name-public format. */
     static void sendNames(CommandSender sender, MessageService messages, String header, Map<String, String> values,
                           List<String> names, String command, List<String> highlighted) {
+        sendNames(sender, messages, header, values, names, command, highlighted, name -> null);
+    }
+
+    /**
+     * As above; {@code details} gives extra hover lines for a name (a home's description, who it is shared with),
+     * shown above the click hint, or null for none.
+     */
+    static void sendNames(CommandSender sender, MessageService messages, String header, Map<String, String> values,
+                          List<String> names, String command, List<String> highlighted,
+                          java.util.function.Function<String, String> details) {
         messages.send(sender, header, values);
         if (!(sender instanceof Player player)) {
             sender.sendMessage(messages.get(sender, "list.names", Map.of("{names}", String.join(", ", names))));
@@ -77,9 +111,12 @@ final class Commands {
             if (i > 0) for (BaseComponent part : TextComponent.fromLegacyText(separator)) parts.add(part);
             String name = names.get(i);
             String format = highlighted.contains(name) ? "list.name-public" : "list.name";
+            String extra = details.apply(name);
+            String text = hover.replace("{command}", command + name);
+            Text hoverText = new Text(extra == null ? text : extra + "\n" + text);
             for (BaseComponent part : TextComponent.fromLegacyText(messages.get(sender, format, Map.of("{name}", name)))) {
                 part.setClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, command + name));
-                part.setHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, new Text(hover.replace("{command}", command + name))));
+                part.setHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, hoverText));
                 parts.add(part);
             }
         }

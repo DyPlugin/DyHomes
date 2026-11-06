@@ -13,7 +13,9 @@ import org.bukkit.event.Listener;
 import dev.dyhomes.scheduler.Scheduler;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.PlayerDeathEvent;
+import org.bukkit.event.player.AsyncPlayerPreLoginEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
+import org.bukkit.event.player.PlayerLoginEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
@@ -26,6 +28,9 @@ public class PlayerListener implements Listener {
     private final HomeStore homes;
     private final SpawnCommands spawn;
     private final BackService back;
+    // Read on every move and damage event; cached here and refreshed by reload() instead of read from config.yml.
+    private volatile boolean cancelOnMove = true;
+    private volatile boolean cancelOnDamage = true;
 
     public PlayerListener(DyHomes plugin, TeleportService teleports, HomeStore homes, SpawnCommands spawn, BackService back) {
         this.plugin = plugin;
@@ -33,35 +38,58 @@ public class PlayerListener implements Listener {
         this.homes = homes;
         this.spawn = spawn;
         this.back = back;
+        reload();
     }
 
+    public void reload() {
+        cancelOnMove = plugin.getConfig().getBoolean("warmup.cancel-on-move", true);
+        cancelOnDamage = plugin.getConfig().getBoolean("warmup.cancel-on-damage", true);
+    }
+
+    /**
+     * Fires many times per second for every player, so it returns at once when no warmup is running anywhere,
+     * and otherwise needs a single map lookup.
+     */
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onMove(PlayerMoveEvent event) {
-        if (!plugin.getConfig().getBoolean("warmup.cancel-on-move", true)) return;
-        Player player = event.getPlayer();
-        if (!teleports.hasPending(player)) return;
-        Location start = teleports.pendingStart(player);
+        if (!cancelOnMove || !teleports.anyPending()) return;
         Location to = event.getTo();
-        if (start == null || to == null) return;
+        if (to == null) return;
+        Player player = event.getPlayer();
+        Location start = teleports.pendingStart(player);
+        if (start == null) return;
         if (start.getBlockX() != to.getBlockX() || start.getBlockY() != to.getBlockY() || start.getBlockZ() != to.getBlockZ()
                 || !start.getWorld().equals(to.getWorld())) {
             teleports.cancel(player, "move");
         }
     }
 
+    /** Reads the player's homes while they log in, off the server thread, so their first /home needs no disk read. */
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onPreLogin(AsyncPlayerPreLoginEvent event) {
+        if (event.getLoginResult() == AsyncPlayerPreLoginEvent.Result.ALLOWED) homes.preload(event.getUniqueId());
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onLogin(PlayerLoginEvent event) {
+        // A login refused after the homes were read (full server, ban) does not keep them in memory.
+        if (event.getResult() != PlayerLoginEvent.Result.ALLOWED) homes.unload(event.getPlayer().getUniqueId());
+    }
+
     /** Another plugin or command moving the player during the warmup counts as moving. */
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onTeleport(PlayerTeleportEvent event) {
         back.teleported(event.getPlayer(), event.getFrom(), event.getTo());
-        if (plugin.getConfig().getBoolean("warmup.cancel-on-move", true) && teleports.hasPending(event.getPlayer())) {
+        if (cancelOnMove && teleports.hasPending(event.getPlayer())) {
             teleports.cancel(event.getPlayer(), "move");
         }
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onDamage(EntityDamageEvent event) {
-        if (!plugin.getConfig().getBoolean("warmup.cancel-on-damage", true)) return;
-        if (event.getEntity() instanceof Player player && teleports.hasPending(player)) teleports.cancel(player, "damage");
+        // Fires for every entity; players without a warmup are skipped before anything else is read.
+        if (!(event.getEntity() instanceof Player player) || !cancelOnDamage || !teleports.anyPending()) return;
+        if (teleports.hasPending(player)) teleports.cancel(player, "damage");
     }
 
     @EventHandler
@@ -88,9 +116,10 @@ public class PlayerListener implements Listener {
     @EventHandler(priority = EventPriority.HIGH)
     public void onRespawn(PlayerRespawnEvent event) {
         teleports.cancelSilently(event.getPlayer());
-        if (!plugin.getConfig().getBoolean("spawn.on-respawn", true) || plugin.spawnStore().spawn() == null) return;
+        if (!plugin.getConfig().getBoolean("spawn.on-respawn", true) || !plugin.spawnStore().anySet()) return;
         if (event.isBedSpawn() || event.isAnchorSpawn()) return;
-        Location destination = spawn.spawnLocation();
+        // With spawn.per-world the spawn of the world the player died in; otherwise the server spawn.
+        Location destination = spawn.respawnLocation(event.getPlayer().getWorld());
         if (destination != null) event.setRespawnLocation(destination);
     }
 
@@ -103,19 +132,19 @@ public class PlayerListener implements Listener {
         Player player = event.getEntity();
         teleports.cancelSilently(player);
         back.died(player, player.getLocation());
-        if (!Scheduler.FOLIA || !plugin.getConfig().getBoolean("spawn.on-respawn", true) || plugin.spawnStore().spawn() == null) return;
+        if (!Scheduler.FOLIA || !plugin.getConfig().getBoolean("spawn.on-respawn", true) || !plugin.spawnStore().anySet()) return;
         if (player.getBedSpawnLocation() != null) return;
-        awaitRespawn(player, 0);
+        awaitRespawn(player, player.getWorld(), 0);
     }
 
-    private void awaitRespawn(Player player, int attempts) {
+    private void awaitRespawn(Player player, org.bukkit.World died, int attempts) {
         plugin.scheduler().runLater(player, () -> {
             if (!player.isOnline()) return;
             if (player.isDead()) {
-                if (attempts < 1200) awaitRespawn(player, attempts + 1); // Waits up to ten minutes on the death screen.
+                if (attempts < 1200) awaitRespawn(player, died, attempts + 1); // Waits up to ten minutes on the death screen.
                 return;
             }
-            Location destination = spawn.spawnLocation();
+            Location destination = spawn.respawnLocation(died);
             if (destination != null) {
                 back.ignoreNext(player.getUniqueId());
                 teleports.teleportNow(player, destination);

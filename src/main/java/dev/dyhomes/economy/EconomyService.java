@@ -12,7 +12,7 @@ import java.util.Locale;
  * Optional prices through Vault. Without Vault or a registered economy provider every action stays free,
  * so a missing provider never locks players out of their homes.
  */
-public class EconomyService {
+public class EconomyService implements org.bukkit.event.Listener {
     /** Actions that can have a price, matching the keys under economy.prices. */
     public enum Action { HOME, WARP, SPAWN, SETHOME, BACK, TPA }
 
@@ -36,16 +36,35 @@ public class EconomyService {
 
     /** The price a player pays for an action; 0 when prices are off, unavailable or bypassed. */
     public double price(Player player, Action action) {
+        if (!enabled()) return 0;
+        return price(player, plugin.getConfig().getDouble("economy.prices." + action.name().toLowerCase(Locale.ROOT), 0));
+    }
+
+    /** A fixed amount (for example a warp's own price), or 0 when prices are off, unavailable or bypassed. */
+    public double price(Player player, double amount) {
         if (!enabled() || player.hasPermission("dyhomes.bypass.economy")) return 0;
-        double amount = plugin.getConfig().getDouble("economy.prices." + action.name().toLowerCase(Locale.ROOT), 0);
         if (!Double.isFinite(amount) || amount <= 0) return 0;
         return available() ? amount : 0;
     }
 
     public boolean available() {
-        // Requery so a provider enabled or disabled after DyHomes is observed.
-        economy = provider();
         return economy != null;
+    }
+
+    /**
+     * An economy provider registered or removed after DyHomes started is picked up here, instead of asking the
+     * services manager on every price check.
+     */
+    @org.bukkit.event.EventHandler
+    public void onServiceRegister(org.bukkit.event.server.ServiceRegisterEvent event) {
+        economy = provider();
+    }
+
+    @org.bukkit.event.EventHandler
+    public void onServiceUnregister(org.bukkit.event.server.ServiceUnregisterEvent event) {
+        // The provider being removed is still listed while this event runs; skip it.
+        Economy current = provider();
+        economy = current != null && current == event.getProvider().getProvider() ? null : current;
     }
 
     public boolean has(Player player, double amount) {

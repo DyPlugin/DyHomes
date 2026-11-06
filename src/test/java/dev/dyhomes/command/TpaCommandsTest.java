@@ -155,4 +155,48 @@ class TpaCommandsTest {
         verify(messages).send(eq(alex), eq("teleport.cooldown"), anyMap());
         assertTrue(tpa.incoming(sam.getUniqueId(), System.currentTimeMillis()).isEmpty());
     }
+
+    @Test void tpaallAsksEveryoneAndCancelWithdrawsAll() {
+        Player kim = player("Kim", new Location(world, 0, 64, 0));
+        bukkit.when(Bukkit::getOnlinePlayers).thenAnswer(call -> List.of(alex, sam, kim));
+        run(kim, "tpatoggle");
+        run(alex, "tpaall");
+        verify(messages).send(eq(alex), eq("tpa.sent-all"), argThat((java.util.Map<String, String> v) -> "1".equals(v.get("{count}"))));
+        verify(messages).send(eq(sam), eq("tpa.received-here"), anyMap());
+        verify(messages, never()).send(eq(kim), eq("tpa.received-here"), anyMap());
+        run(kim, "tpatoggle");
+        run(alex, "tpaall");
+        assertEquals(1, tpa.incoming(sam.getUniqueId(), System.currentTimeMillis()).size(), "a second /tpaall replaces the first");
+        run(alex, "tpacancel");
+        verify(messages).send(eq(alex), eq("tpa.cancelled-all"), anyMap());
+        assertTrue(tpa.incoming(kim.getUniqueId(), System.currentTimeMillis()).isEmpty());
+        run(sam, "tpaall");
+        assertEquals(2, tpa.incoming(alex.getUniqueId(), System.currentTimeMillis()).size() + tpa.incoming(kim.getUniqueId(), System.currentTimeMillis()).size());
+        run(alex, "tpaccept");
+        verify(teleports).request(eq(alex), eq(TeleportKind.TPA), eq("Sam"), any(), isNull(), eq(false), isNull());
+    }
+
+    @Test void tpaallCanBeTurnedOffAndNeedsItsPermission() {
+        config.set("tpa.all", false);
+        run(alex, "tpaall");
+        verify(messages).send(alex, "tpa.all-disabled");
+        when(alex.hasPermission("dyhomes.tpaall")).thenReturn(false);
+        run(alex, "tpaall");
+        verify(messages).send(alex, "general.no-permission");
+    }
+
+    @Test void requestCooldownSpacesOutRequests() {
+        when(alex.hasPermission("dyhomes.bypass.cooldown")).thenReturn(false);
+        config.set("tpa.request-cooldown", 30);
+        when(teleports.formatTime(eq(alex), anyLong())).thenReturn("30s");
+        run(alex, "tpa", "Sam");
+        run(alex, "tpahere", "Sam");
+        verify(messages).send(eq(alex), eq("tpa.request-cooldown"), anyMap());
+        assertEquals(TpaService.Direction.TO, tpa.incoming(sam.getUniqueId(), System.currentTimeMillis()).get(0).direction());
+        long now = 5_000_000L;
+        assertEquals(0, tpa.cooldownRemaining(sam.getUniqueId(), 30_000, now));
+        tpa.send(sam.getUniqueId(), "Sam", alex.getUniqueId(), "Alex", TpaService.Direction.TO, 60_000, now);
+        assertEquals(10_000, tpa.cooldownRemaining(sam.getUniqueId(), 30_000, now + 20_000));
+        assertEquals(0, tpa.cooldownRemaining(sam.getUniqueId(), 0, now));
+    }
 }

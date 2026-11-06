@@ -26,7 +26,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * /tpa, /tpahere, /tpaccept, /tpdeny, /tpacancel and /tpatoggle. The player who moves goes through the usual teleport
+ * /tpa, /tpahere, /tpaall, /tpaccept, /tpdeny, /tpacancel and /tpatoggle. The player who moves goes through the usual teleport
  * flow (cooldown, price, safety check, warmup, /back). With tpa.enabled: auto and EssentialsX installed, the commands
  * are passed on to EssentialsX so its /tpa keeps working.
  */
@@ -74,6 +74,7 @@ public class TpaCommands implements CommandExecutor, TabCompleter, Listener {
         switch (name) {
             case "tpa" -> send(player, args, TpaService.Direction.TO);
             case "tpahere" -> send(player, args, TpaService.Direction.HERE);
+            case "tpaall" -> sendAll(player);
             case "tpaccept" -> answer(player, args, true);
             case "tpdeny" -> answer(player, args, false);
             case "tpacancel" -> cancel(player);
@@ -109,6 +110,7 @@ public class TpaCommands implements CommandExecutor, TabCompleter, Listener {
                 return;
             }
         }
+        if (requestCooldown(player)) return;
         long lifetime = Math.max(10, plugin.getConfig().getInt("tpa.expire-seconds", 60)) * 1000L;
         Map<String, String> values = Map.of("{player}", target.getName(), "{seconds}", String.valueOf(lifetime / 1000L));
         switch (tpa.send(player.getUniqueId(), player.getName(), target.getUniqueId(), target.getName(), direction, lifetime,
@@ -121,6 +123,49 @@ public class TpaCommands implements CommandExecutor, TabCompleter, Listener {
                 messages.send(target, direction == TpaService.Direction.TO ? "tpa.received" : "tpa.received-here", incoming);
                 buttons(target, player.getName());
             }
+        }
+    }
+
+    /** True (and tells the player) while tpa.request-cooldown keeps them from sending another request. */
+    private boolean requestCooldown(Player player) {
+        if (player.hasPermission("dyhomes.bypass.cooldown")) return false;
+        long cooldown = Math.max(0, plugin.getConfig().getInt("tpa.request-cooldown", 0)) * 1000L;
+        long remaining = tpa.cooldownRemaining(player.getUniqueId(), cooldown, System.currentTimeMillis());
+        if (remaining <= 0) return false;
+        messages.send(player, "tpa.request-cooldown", Map.of("{time}", teleports.formatTime(player, (remaining + 999L) / 1000L)));
+        return true;
+    }
+
+    /** /tpaall: asks every other online player to come to you (tpa.all, dyhomes.tpaall). */
+    private void sendAll(Player player) {
+        if (!player.hasPermission("dyhomes.tpaall")) {
+            messages.send(player, "general.no-permission");
+            return;
+        }
+        if (!plugin.getConfig().getBoolean("tpa.all", true) || !plugin.getConfig().getBoolean("tpa.here", true)) {
+            messages.send(player, "tpa.all-disabled");
+            return;
+        }
+        if (requestCooldown(player)) return;
+        Map<java.util.UUID, String> targets = new java.util.LinkedHashMap<>();
+        Map<java.util.UUID, Player> online = new java.util.HashMap<>();
+        for (Player other : Bukkit.getOnlinePlayers()) {
+            if (other.equals(player) || !player.canSee(other)) continue;
+            targets.put(other.getUniqueId(), other.getName());
+            online.put(other.getUniqueId(), other);
+        }
+        long lifetime = Math.max(10, plugin.getConfig().getInt("tpa.expire-seconds", 60)) * 1000L;
+        List<java.util.UUID> asked = tpa.sendAll(player.getUniqueId(), player.getName(), targets, lifetime, System.currentTimeMillis());
+        if (asked.isEmpty()) {
+            messages.send(player, "tpa.all-none");
+            return;
+        }
+        messages.send(player, "tpa.sent-all", Map.of("{count}", String.valueOf(asked.size()), "{seconds}", String.valueOf(lifetime / 1000L)));
+        Map<String, String> incoming = Map.of("{player}", player.getName(), "{seconds}", String.valueOf(lifetime / 1000L));
+        for (java.util.UUID id : asked) {
+            Player target = online.get(id);
+            messages.send(target, "tpa.received-here", incoming);
+            buttons(target, player.getName());
         }
     }
 
@@ -175,14 +220,17 @@ public class TpaCommands implements CommandExecutor, TabCompleter, Listener {
     }
 
     private void cancel(Player player) {
-        TpaService.Request request = tpa.cancel(player.getUniqueId(), System.currentTimeMillis());
-        if (request == null) {
+        List<TpaService.Request> requests = tpa.cancel(player.getUniqueId(), System.currentTimeMillis());
+        if (requests.isEmpty()) {
             messages.send(player, "tpa.cancel-none");
             return;
         }
-        messages.send(player, "tpa.cancelled", Map.of("{player}", request.targetName()));
-        Player target = Bukkit.getPlayer(request.target());
-        if (target != null) messages.send(target, "tpa.cancelled-by", Map.of("{player}", player.getName()));
+        if (requests.size() == 1) messages.send(player, "tpa.cancelled", Map.of("{player}", requests.get(0).targetName()));
+        else messages.send(player, "tpa.cancelled-all", Map.of("{count}", String.valueOf(requests.size())));
+        for (TpaService.Request request : requests) {
+            Player target = Bukkit.getPlayer(request.target());
+            if (target != null) messages.send(target, "tpa.cancelled-by", Map.of("{player}", player.getName()));
+        }
     }
 
     private void toggle(Player player) {

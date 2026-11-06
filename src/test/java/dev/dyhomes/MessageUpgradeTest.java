@@ -31,4 +31,20 @@ class MessageUpgradeTest {
             assertEquals(current.getKeys(true), installed.getKeys(true));
         }
     }
+
+    @Test void untouchedTextsOfEveryOlderReleaseUpgrade() {
+        assertEquals(java.util.List.of("1.0.0-BETA", "1.0.0", "1.1.0"), DyHomes.LEGACY_VERSIONS);
+        for (Language language : Language.values()) {
+            YamlConfiguration current = resource(language.fileName());
+            for (String version : DyHomes.LEGACY_VERSIONS) {
+                YamlConfiguration stock = resource("legacy/" + language.fileName().replace(".yml", "-" + version + ".yml"));
+                YamlConfiguration installed = resource("legacy/" + language.fileName().replace(".yml", "-" + version + ".yml"));
+                installed.set("help.admin", java.util.List.of("my own admin help"));
+                assertTrue(DyHomes.copyMissing(current, installed, stock), language + " " + version);
+                assertEquals(current.getStringList("help.player"), installed.getStringList("help.player"), language + " " + version);
+                assertEquals(java.util.List.of("my own admin help"), installed.getStringList("help.admin"), "edited help stays");
+                assertEquals(current.getString("share.invited"), installed.getString("share.invited"), "new keys are added");
+            }
+        }
+    }
 }

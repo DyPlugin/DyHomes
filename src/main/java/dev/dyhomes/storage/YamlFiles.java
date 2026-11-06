@@ -15,11 +15,16 @@ public final class YamlFiles {
     }
 
     public static void save(YamlConfiguration data, File file) throws IOException {
+        write(data.saveToString(), file);
+    }
+
+    /** Writes already serialised YAML atomically. */
+    public static void write(String content, File file) throws IOException {
         File parent = file.getParentFile();
         if (parent != null && !parent.exists() && !parent.mkdirs() && !parent.exists())
             throw new IOException("Could not create " + parent);
         Path temporary = file.toPath().resolveSibling(file.getName() + ".tmp");
-        Files.writeString(temporary, data.saveToString(), java.nio.charset.StandardCharsets.UTF_8);
+        Files.writeString(temporary, content, java.nio.charset.StandardCharsets.UTF_8);
         try {
             Files.move(temporary, file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } catch (AtomicMoveNotSupportedException exception) {

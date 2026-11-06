@@ -12,6 +12,7 @@ import dev.dyhomes.model.SavedLocation;
 import dev.dyhomes.rank.RankRules;
 import dev.dyhomes.storage.HomeStore;
 import dev.dyhomes.storage.PublicHomeIndex;
+import dev.dyhomes.storage.SharedHomeIndex;
 import dev.dyhomes.teleport.TeleportKind;
 import dev.dyhomes.teleport.TeleportService;
 import org.bukkit.OfflinePlayer;
@@ -28,8 +29,9 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * /home, /homes, /sethome, /delhome and the public homes: /publichome, /phome and /phomes.
- * Administrators reach other players with "player:home".
+ * /home, /homes, /sethome, /delhome, /renamehome, /homedesc, the public homes (/publichome, /phome and /phomes) and
+ * shared homes (/homeinvite and /homeuninvite). Administrators reach other players with "player:home"; invited
+ * players reach a home shared with them the same way.
  */
 public class HomeCommands implements CommandExecutor, TabCompleter {
     private final DyHomes plugin;
@@ -40,9 +42,11 @@ public class HomeCommands implements CommandExecutor, TabCompleter {
     private final EconomyService economy;
     private final RankRules ranks;
     private final PublicHomeIndex publicHomes;
+    private final SharedHomeIndex sharedHomes;
 
     public HomeCommands(DyHomes plugin, MessageService messages, HomeStore homes, TeleportService teleports,
-                        ClaimAccess claims, EconomyService economy, RankRules ranks, PublicHomeIndex publicHomes) {
+                        ClaimAccess claims, EconomyService economy, RankRules ranks, PublicHomeIndex publicHomes,
+                        SharedHomeIndex sharedHomes) {
         this.plugin = plugin;
         this.messages = messages;
         this.homes = homes;
@@ -51,6 +55,7 @@ public class HomeCommands implements CommandExecutor, TabCompleter {
         this.economy = economy;
         this.ranks = ranks;
         this.publicHomes = publicHomes;
+        this.sharedHomes = sharedHomes;
     }
 
     @Override
@@ -63,6 +68,10 @@ public class HomeCommands implements CommandExecutor, TabCompleter {
             case "publichome" -> togglePublic(sender, args);
             case "phome" -> visitPublic(sender, args);
             case "phomes" -> listPublic(sender, args);
+            case "renamehome" -> rename(sender, args);
+            case "homedesc" -> describe(sender, args);
+            case "homeinvite" -> invite(sender, args, true);
+            case "homeuninvite" -> invite(sender, args, false);
             default -> { return false; }
         }
         return true;
@@ -77,8 +86,12 @@ public class HomeCommands implements CommandExecutor, TabCompleter {
             messages.send(sender, "general.no-permission");
             return;
         }
-        Target target = target(sender, args.length == 0 ? null : args[0]);
+        Target target = target(sender, args.length == 0 ? null : args[0], true);
         if (target == null) return;
+        if (target.guest) {
+            visitShared(player, target, args);
+            return;
+        }
         Home home;
         if (target.name == null) {
             List<Home> owned = homes.homes(target.owner);
@@ -102,6 +115,23 @@ public class HomeCommands implements CommandExecutor, TabCompleter {
         release(target);
         teleports.request(player, TeleportKind.HOME, shown, home.location().toLocation(),
                 messages.get(sender, "commands.home") + " " + shown + " " + messages.get(sender, "words.force"), Commands.force(args, 1));
+    }
+
+    /** /home owner:home for a player the owner invited. The owner's file decides; the owner's claim access applies. */
+    private void visitShared(Player player, Target target, String[] args) {
+        Home home = homes.home(target.owner, target.name).orElse(null);
+        release(target);
+        if (home == null || !home.invites(player.getUniqueId())) {
+            // Deleted or no longer shared since the list was written: drop it from the list.
+            if (home == null) sharedHomes.update(new Home(target.owner, target.name, null, 0L), target.ownerName, false, this::playerName);
+            else sharedHomes.update(home, target.ownerName, true, this::playerName);
+            messages.send(player, "homes.not-found", Map.of("{name}", target.ownerName + ":" + target.name));
+            return;
+        }
+        String shown = target.ownerName + ":" + home.name();
+        teleports.request(player, TeleportKind.HOME, shown, home.location().toLocation(),
+                messages.get(player, "commands.home") + " " + shown + " " + messages.get(player, "words.force"),
+                Commands.force(args, 1), target.owner);
     }
 
     private void list(CommandSender sender, String[] args) {
@@ -135,14 +165,251 @@ public class HomeCommands implements CommandExecutor, TabCompleter {
         List<Home> owned = args.length > 0 ? homes.peek(owner) : homes.homes(owner);
         if (owned.isEmpty()) {
             messages.send(sender, args.length > 0 ? "homes.none-other" : "homes.none", Map.of("{player}", ownerName));
+            if (args.length == 0) listShared(sender, owner);
             return;
         }
         Map<String, String> values = new HashMap<>();
         values.put("{count}", String.valueOf(owned.size()));
         values.put("{player}", ownerName);
         values.put("{limit}", args.length == 0 && sender instanceof Player player ? limitText(sender, ranks.homeLimit(player)) : "?");
+        Map<String, Home> byName = new HashMap<>();
+        for (Home home : owned) byName.put(home.name(), home);
         Commands.sendNames(sender, messages, args.length > 0 ? "homes.list-other" : "homes.list", values,
-                owned.stream().map(Home::name).toList(), prefix, owned.stream().filter(Home::publicHome).map(Home::name).toList());
+                owned.stream().map(Home::name).toList(), prefix, owned.stream().filter(Home::publicHome).map(Home::name).toList(),
+                name -> details(sender, byName.get(name)));
+        if (args.length == 0) listShared(sender, owner);
+    }
+
+    /** Hover lines for a home in /homes: its description and who it is shared with; null when there is neither. */
+    private String details(CommandSender sender, Home home) {
+        if (home == null) return null;
+        StringBuilder text = new StringBuilder();
+        if (home.description() != null && descriptionsEnabled())
+            text.append(messages.get(sender, "list.hover-description", Map.of("{description}", home.description())));
+        if (!home.invited().isEmpty() && sharingEnabled()) {
+            List<String> guests = sharedHomes.guestNames(home.owner(), home.name());
+            if (!guests.isEmpty()) {
+                if (text.length() > 0) text.append('\n');
+                text.append(messages.get(sender, "list.hover-shared", Map.of("{players}", String.join(", ", guests))));
+            }
+        }
+        return text.length() == 0 ? null : text.toString();
+    }
+
+    /** The homes other players shared with this player, under their own homes in /homes. */
+    private void listShared(CommandSender sender, UUID guest) {
+        if (!sharingEnabled()) return;
+        List<SharedHomeIndex.Entry> shared = sharedHomes.sharedWith(guest);
+        if (shared.isEmpty()) return;
+        Commands.sendNames(sender, messages, "homes.shared-list", Map.of("{count}", String.valueOf(shared.size())),
+                shared.stream().map(SharedHomeIndex.Entry::shown).toList(), messages.get(sender, "commands.home") + " ");
+    }
+
+    /** /renamehome &lt;old&gt; &lt;new&gt;: public and shared homes stay public and shared under the new name. */
+    private void rename(CommandSender sender, String[] args) {
+        if (!(sender instanceof Player player)) {
+            messages.send(sender, "general.player-only");
+            return;
+        }
+        if (!sender.hasPermission("dyhomes.sethome")) {
+            messages.send(sender, "general.no-permission");
+            return;
+        }
+        if (!plugin.getConfig().getBoolean("homes.rename", true)) {
+            messages.send(sender, "homes.rename-disabled");
+            return;
+        }
+        if (args.length < 2) {
+            messages.send(sender, "homes.rename-usage");
+            return;
+        }
+        if (!Names.valid(args[1])) {
+            messages.send(sender, "homes.invalid-name", Map.of("{name}", args[1]));
+            return;
+        }
+        UUID owner = player.getUniqueId();
+        Home home = homes.home(owner, args[0]).orElse(null);
+        if (home == null) {
+            messages.send(sender, "homes.not-found", Map.of("{name}", args[0]));
+            return;
+        }
+        if (!Names.key(args[1]).equals(home.key()) && homes.home(owner, args[1]).isPresent()) {
+            messages.send(sender, "homes.rename-exists", Map.of("{name}", args[1]));
+            return;
+        }
+        if (homes.locked(owner)) {
+            messages.send(sender, "homes.storage-locked");
+            return;
+        }
+        Home renamed;
+        try {
+            renamed = homes.rename(owner, home.name(), args[1]);
+        } catch (IOException | IllegalArgumentException failure) {
+            plugin.getLogger().warning("Could not rename home " + home.name() + " for " + player.getName() + ": " + failure.getMessage());
+            messages.send(sender, "homes.save-failed");
+            return;
+        }
+        if (renamed == null) {
+            messages.send(sender, "homes.not-found", Map.of("{name}", args[0]));
+            return;
+        }
+        if (home.publicHome()) {
+            publicHomes.update(home, player.getName(), false);
+            publicHomes.update(renamed, player.getName(), true);
+            plugin.maps().refresh();
+        }
+        if (!home.invited().isEmpty()) {
+            sharedHomes.forget(owner, home.name());
+            sharedHomes.update(renamed, player.getName(), true, this::playerName);
+        }
+        messages.send(sender, "homes.renamed", Map.of("{old}", home.name(), "{name}", renamed.name()));
+    }
+
+    /** /homedesc &lt;home&gt; [text]: a line shown when hovering over the home in /homes; without text it is removed. */
+    private void describe(CommandSender sender, String[] args) {
+        if (!(sender instanceof Player player)) {
+            messages.send(sender, "general.player-only");
+            return;
+        }
+        if (!sender.hasPermission("dyhomes.sethome")) {
+            messages.send(sender, "general.no-permission");
+            return;
+        }
+        if (!descriptionsEnabled()) {
+            messages.send(sender, "homes.description-disabled");
+            return;
+        }
+        if (args.length == 0) {
+            messages.send(sender, "homes.description-usage");
+            return;
+        }
+        UUID owner = player.getUniqueId();
+        Home home = homes.home(owner, args[0]).orElse(null);
+        if (home == null) {
+            messages.send(sender, "homes.not-found", Map.of("{name}", args[0]));
+            return;
+        }
+        if (homes.locked(owner)) {
+            messages.send(sender, "homes.storage-locked");
+            return;
+        }
+        String text = description(String.join(" ", java.util.Arrays.copyOfRange(args, 1, args.length)));
+        int max = Math.max(1, plugin.getConfig().getInt("homes.descriptions.max-length", 64));
+        if (text.length() > max) {
+            messages.send(sender, "homes.description-too-long", Map.of("{max}", String.valueOf(max)));
+            return;
+        }
+        try {
+            homes.put(home.withDescription(text));
+        } catch (IOException failure) {
+            plugin.getLogger().warning("Could not save home " + home.name() + ": " + failure.getMessage());
+            messages.send(sender, "homes.save-failed");
+            return;
+        }
+        messages.send(sender, text.isEmpty() ? "homes.description-cleared" : "homes.description-set", Map.of("{name}", home.name()));
+    }
+
+    /** A description as stored: colour and formatting codes removed, spaces collapsed. */
+    static String description(String typed) {
+        return typed.replaceAll("(?i)[&\u00a7]([0-9a-fk-orx#])", "").replaceAll("[\u00a7\\p{Cntrl}]", "").replaceAll("\\s+", " ").trim();
+    }
+
+    /** /homeinvite &lt;player&gt; &lt;home&gt; shares a home with one player; /homeuninvite takes it back. */
+    private void invite(CommandSender sender, String[] args, boolean invite) {
+        if (!(sender instanceof Player player)) {
+            messages.send(sender, "general.player-only");
+            return;
+        }
+        if (!sender.hasPermission("dyhomes.homeinvite")) {
+            messages.send(sender, "general.no-permission");
+            return;
+        }
+        if (!sharingEnabled()) {
+            messages.send(sender, "share.disabled");
+            return;
+        }
+        if (args.length < 2) {
+            messages.send(sender, invite ? "share.usage-invite" : "share.usage-uninvite");
+            return;
+        }
+        UUID owner = player.getUniqueId();
+        Home home = homes.home(owner, args[1]).orElse(null);
+        if (home == null) {
+            messages.send(sender, "homes.not-found", Map.of("{name}", args[1]));
+            return;
+        }
+        UUID guest;
+        String guestName;
+        OfflinePlayer found = Commands.player(args[0]);
+        if (found != null) {
+            guest = found.getUniqueId();
+            guestName = found.getName() == null ? args[0] : found.getName();
+        } else if (!invite) {
+            // A player whose name the server no longer knows can still be removed by the name in the list.
+            guest = null;
+            guestName = args[0];
+            for (UUID id : home.invited()) {
+                String name = playerName(id);
+                if (name != null && name.equalsIgnoreCase(args[0])) guest = id;
+            }
+            if (guest == null) {
+                messages.send(sender, "share.not-invited", Map.of("{player}", args[0], "{name}", home.name()));
+                return;
+            }
+        } else {
+            messages.send(sender, "general.player-not-found", Map.of("{player}", args[0]));
+            return;
+        }
+        if (guest.equals(owner)) {
+            messages.send(sender, "share.self");
+            return;
+        }
+        Map<String, String> values = Map.of("{player}", guestName, "{name}", home.name());
+        if (invite == home.invites(guest)) {
+            messages.send(sender, invite ? "share.already" : "share.not-invited", values);
+            return;
+        }
+        int max = Math.max(1, plugin.getConfig().getInt("home-sharing.max-per-home", 10));
+        if (invite && home.invited().size() >= max) {
+            messages.send(sender, "share.limit", Map.of("{limit}", String.valueOf(max)));
+            return;
+        }
+        if (homes.locked(owner)) {
+            messages.send(sender, "homes.storage-locked");
+            return;
+        }
+        Home changed = home.withInvite(guest, invite);
+        try {
+            homes.put(changed);
+        } catch (IOException failure) {
+            plugin.getLogger().warning("Could not save home " + home.name() + ": " + failure.getMessage());
+            messages.send(sender, "homes.save-failed");
+            return;
+        }
+        UUID invited = guest;
+        sharedHomes.update(changed, player.getName(), true, id -> id.equals(invited) ? guestName : playerName(id));
+        messages.send(sender, invite ? "share.invited" : "share.uninvited", values);
+        Player online = plugin.getServer().getPlayer(guest);
+        if (invite && online != null) {
+            messages.send(online, "share.invited-you", Map.of("{player}", player.getName(), "{name}", home.name(),
+                    "{command}", messages.get(online, "commands.home") + " " + player.getName() + ":" + home.name()));
+        }
+    }
+
+    private boolean sharingEnabled() {
+        return plugin.getConfig().getBoolean("home-sharing.enabled", true);
+    }
+
+    private boolean descriptionsEnabled() {
+        return plugin.getConfig().getBoolean("homes.descriptions.enabled", true);
+    }
+
+    /** A player's last known name, or null. */
+    private String playerName(UUID id) {
+        Player online = plugin.getServer().getPlayer(id);
+        if (online != null) return online.getName();
+        OfflinePlayer offline = plugin.getServer().getOfflinePlayer(id);
+        return offline == null ? null : offline.getName();
     }
 
     private void set(CommandSender sender, String[] args) {
@@ -225,7 +492,7 @@ public class HomeCommands implements CommandExecutor, TabCompleter {
             messages.send(sender, "general.player-only");
             return;
         }
-        Target target = target(sender, args[0]);
+        Target target = target(sender, args[0], false);
         if (target == null) return;
         try {
             deleteHome(sender, target);
@@ -255,6 +522,7 @@ public class HomeCommands implements CommandExecutor, TabCompleter {
             return;
         }
         publicHomes.update(home, target.ownerName, false);
+        if (!home.invited().isEmpty()) sharedHomes.update(home, target.ownerName, false, this::playerName);
         if (home.publicHome()) plugin.maps().refresh();
         messages.send(sender, "homes.deleted", Map.of("{name}", target.other ? target.ownerName + ":" + home.name() : home.name()));
     }
@@ -393,24 +661,33 @@ public class HomeCommands implements CommandExecutor, TabCompleter {
         if (target.other && plugin.getServer().getPlayer(target.owner) == null) homes.unload(target.owner);
     }
 
-    /** Reads "home" or, for administrators, "player:home". Sends the error and returns null when it cannot. */
-    private Target target(CommandSender sender, String argument) {
+    /**
+     * Reads "home" or, for administrators, "player:home". With {@code guest}, a player may also name a home that was
+     * shared with them as "owner:home". Sends the error and returns null when it cannot.
+     */
+    private Target target(CommandSender sender, String argument, boolean guest) {
         if (argument != null && argument.contains(":")) {
+            String[] parts = argument.split(":", 2);
             if (!sender.hasPermission("dyhomes.admin.others")) {
+                if (guest && sender instanceof Player player && sharingEnabled() && !parts[1].isEmpty()) {
+                    for (SharedHomeIndex.Entry entry : sharedHomes.sharedWith(player.getUniqueId())) {
+                        if (entry.ownerName().equalsIgnoreCase(parts[0]) && Names.key(entry.home()).equals(Names.key(parts[1])))
+                            return new Target(entry.owner(), entry.ownerName(), entry.home(), true, true);
+                    }
+                }
                 messages.send(sender, "general.no-permission");
                 return null;
             }
-            String[] parts = argument.split(":", 2);
             OfflinePlayer found = Commands.player(parts[0]);
             if (found == null) {
                 messages.send(sender, "general.player-not-found", Map.of("{player}", parts[0]));
                 return null;
             }
             String name = parts[1].isEmpty() ? null : parts[1];
-            return new Target(found.getUniqueId(), found.getName() == null ? parts[0] : found.getName(), name, true);
+            return new Target(found.getUniqueId(), found.getName() == null ? parts[0] : found.getName(), name, true, false);
         }
         Player player = (Player) sender;
-        return new Target(player.getUniqueId(), player.getName(), argument, false);
+        return new Target(player.getUniqueId(), player.getName(), argument, false, false);
     }
 
     private String limitText(CommandSender sender, int limit) {
@@ -429,7 +706,24 @@ public class HomeCommands implements CommandExecutor, TabCompleter {
                 return Commands.complete(args[0], homes.peek(found.getUniqueId()).stream()
                         .map(home -> parts[0] + ":" + home.name()).toList());
             }
+            List<String> options = new java.util.ArrayList<>(homes.homes(player.getUniqueId()).stream().map(Home::name).toList());
+            if (name.equals("home") && sharingEnabled())
+                for (SharedHomeIndex.Entry entry : sharedHomes.sharedWith(player.getUniqueId())) options.add(entry.shown());
+            return Commands.complete(args[0], options);
+        }
+        if (args.length == 1 && (name.equals("renamehome") || name.equals("homedesc"))) {
             return Commands.complete(args[0], homes.homes(player.getUniqueId()).stream().map(Home::name).toList());
+        }
+        if (name.equals("homeinvite") || name.equals("homeuninvite")) {
+            if (args.length == 2) return Commands.complete(args[1], homes.homes(player.getUniqueId()).stream()
+                    .filter(home -> name.equals("homeinvite") || !home.invited().isEmpty()).map(Home::name).toList());
+            if (args.length != 1) return List.of();
+            if (name.equals("homeinvite")) return Commands.complete(args[0], plugin.getServer().getOnlinePlayers().stream()
+                    .filter(online -> !online.equals(player) && player.canSee(online)).map(Player::getName).toList());
+            List<String> guests = new java.util.ArrayList<>();
+            for (Home home : homes.homes(player.getUniqueId()))
+                if (!home.invited().isEmpty()) guests.addAll(sharedHomes.guestNames(home.owner(), home.name()));
+            return Commands.complete(args[0], guests.stream().distinct().toList());
         }
         if (args.length == 1 && name.equals("publichome")) {
             return Commands.complete(args[0], homes.homes(player.getUniqueId()).stream().map(Home::name).toList());
@@ -447,6 +741,7 @@ public class HomeCommands implements CommandExecutor, TabCompleter {
         return List.of();
     }
 
-    private record Target(UUID owner, String ownerName, String name, boolean other) {
+    /** {@code guest}: a home shared with the sender, rather than an administrator reaching another player's home. */
+    private record Target(UUID owner, String ownerName, String name, boolean other, boolean guest) {
     }
 }

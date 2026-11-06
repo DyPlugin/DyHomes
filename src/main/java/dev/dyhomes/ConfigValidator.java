@@ -23,6 +23,11 @@ final class ConfigValidator {
         bounded(config, "tpa.expire-seconds", 10, 3600);
         if (config.contains("tpa.enabled") && !(config.get("tpa.enabled") instanceof Boolean) && !"auto".equals(config.getString("tpa.enabled")))
             invalid("tpa.enabled", "expected auto, true or false");
+        bounded(config, "tpa.request-cooldown", 0, 86400);
+        bounded(config, "homes.descriptions.max-length", 1, 256);
+        bounded(config, "home-sharing.max-per-home", 1, 1000);
+        for (String path : Set.of("homes.rename", "warps.categories", "warps.custom-settings", "tpa.all"))
+            if (config.contains(path) && !(config.get(path) instanceof Boolean)) invalid(path, "expected true or false");
         stringList(config, "homes.disabled-worlds");
         stringList(config, "back.disabled-worlds");
         for (String path : Set.of("dyclaim.set-right", "dyclaim.use-right")) {

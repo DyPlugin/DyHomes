@@ -46,6 +46,7 @@ class HomeCommandsTest {
     private final World world = mock(World.class);
     private HomeStore homes;
     private PublicHomeIndex publicIndex;
+    private dev.dyhomes.storage.SharedHomeIndex sharedIndex;
     private HomeCommands commands;
     private org.mockito.MockedStatic<org.bukkit.Bukkit> bukkit;
 
@@ -84,7 +85,8 @@ class HomeCommandsTest {
         config.set("homes.default-limit", 2);
         homes = new HomeStore(folder, Logger.getLogger("test"));
         publicIndex = new PublicHomeIndex(folder, Logger.getLogger("test"));
-        commands = new HomeCommands(plugin, messages, homes, teleports, claims, economy, new RankRules(() -> config), publicIndex);
+        sharedIndex = new dev.dyhomes.storage.SharedHomeIndex(folder, Logger.getLogger("test"));
+        commands = new HomeCommands(plugin, messages, homes, teleports, claims, economy, new RankRules(() -> config), publicIndex, sharedIndex);
     }
 
     private void run(String name, String... args) {

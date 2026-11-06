@@ -40,6 +40,8 @@ public class DyHomes extends JavaPlugin {
     static final int BSTATS_ID = 34939;
 
     private static DyHomes instance;
+    /** Releases whose stock message texts are bundled, so texts nobody edited follow the current wording. */
+    static final java.util.List<String> LEGACY_VERSIONS = java.util.List.of("1.0.0-BETA", "1.0.0", "1.1.0");
 
     private Scheduler scheduler;
     private PlayerDataStore playerData;
@@ -47,6 +49,8 @@ public class DyHomes extends JavaPlugin {
     private WarpStore warps;
     private SpawnStore spawns;
     private PublicHomeIndex publicHomes;
+    private dev.dyhomes.storage.SharedHomeIndex sharedHomes;
+    private PlayerListener playerListener;
     private BackService back;
     private MapService maps;
     private MessageService messages;
@@ -73,38 +77,44 @@ public class DyHomes extends JavaPlugin {
         for (Language language : Language.values()) ensureMessageDefaults(language.fileName());
 
         scheduler = new Scheduler(this);
-        playerData = new PlayerDataStore(getDataFolder(), getLogger());
+        // Small index and preference files are written off the server thread.
+        java.util.concurrent.Executor io = task -> scheduler.runAsync(task);
+        playerData = new PlayerDataStore(getDataFolder(), getLogger(), io);
         homes = new HomeStore(getDataFolder(), getLogger());
         warps = new WarpStore(getDataFolder(), getLogger());
         spawns = new SpawnStore(getDataFolder(), getLogger());
-        publicHomes = new PublicHomeIndex(getDataFolder(), getLogger());
+        publicHomes = new PublicHomeIndex(getDataFolder(), getLogger(), io);
+        sharedHomes = new dev.dyhomes.storage.SharedHomeIndex(getDataFolder(), getLogger(), io);
         back = new BackService(this::getConfig);
         messages = new MessageService(this, playerData);
         ranks = new RankRules(this::getConfig);
         economy = new EconomyService(this);
+        getServer().getPluginManager().registerEvents(economy, this);
         claims = new ClaimAccess(this);
         teleports = new TeleportService(this, messages, economy, claims, scheduler, ranks);
         spawnCommands = new SpawnCommands(this, messages, spawns, teleports);
 
-        HomeCommands homeCommands = new HomeCommands(this, messages, homes, teleports, claims, economy, ranks, publicHomes);
+        HomeCommands homeCommands = new HomeCommands(this, messages, homes, teleports, claims, economy, ranks, publicHomes, sharedHomes);
         WarpCommands warpCommands = new WarpCommands(this, messages, warps, teleports);
-        register(homeCommands, "home", "homes", "sethome", "delhome", "publichome", "phome", "phomes");
+        register(homeCommands, "home", "homes", "sethome", "delhome", "publichome", "phome", "phomes", "renamehome", "homedesc",
+                "homeinvite", "homeuninvite");
         register(new BackCommand(this, messages, back, teleports), "back");
         register(warpCommands, "warp", "warps", "setwarp", "delwarp");
         register(spawnCommands, "spawn", "setspawn");
         tpa = new dev.dyhomes.teleport.TpaService();
         dev.dyhomes.command.TpaCommands tpaCommands = new dev.dyhomes.command.TpaCommands(this, messages, teleports, tpa, playerData);
-        register(tpaCommands, "tpa", "tpahere", "tpaccept", "tpdeny", "tpacancel", "tpatoggle");
+        register(tpaCommands, "tpa", "tpahere", "tpaall", "tpaccept", "tpdeny", "tpacancel", "tpatoggle");
         getServer().getPluginManager().registerEvents(tpaCommands, this);
         register(new DyHomesCommand(this, messages, playerData, homes, warps, spawns, publicHomes), "dyhomes");
 
-        getServer().getPluginManager().registerEvents(new PlayerListener(this, teleports, homes, spawnCommands, back), this);
+        playerListener = new PlayerListener(this, teleports, homes, spawnCommands, back);
+        getServer().getPluginManager().registerEvents(playerListener, this);
         startPlaceholders();
         startMetrics();
         maps = new MapService(this);
         // Map plugins may enable after DyHomes; start the markers once the server has finished loading.
         scheduler.runGlobal(maps::start);
-        if (!publicHomes.loaded()) rebuildPublicHomes();
+        if (!publicHomes.loaded() || !sharedHomes.loaded()) rebuildIndexes(!publicHomes.loaded(), !sharedHomes.loaded());
         updateChecker = new ModrinthUpdateChecker(this, messages);
         updateChecker.start();
         getLogger().info("DyHomes " + getDescription().getVersion() + " enabled" + (Scheduler.FOLIA ? " (Folia)." : "."));
@@ -115,6 +125,10 @@ public class DyHomes extends JavaPlugin {
         if (teleports != null) teleports.cancelAll();
         if (maps != null) maps.stop();
         if (updateChecker != null) updateChecker.cancel();
+        // Index and preference changes still waiting to be written are written now.
+        if (playerData != null) playerData.flush();
+        if (publicHomes != null) publicHomes.flush();
+        if (sharedHomes != null) sharedHomes.flush();
         stopPlaceholders();
         if (metrics != null) metrics.shutdown();
         if (scheduler != null) scheduler.cancelAll();
@@ -142,7 +156,9 @@ public class DyHomes extends JavaPlugin {
         warps.reload();
         spawns.reload();
         publicHomes.reload();
+        sharedHomes.reload();
         messages.reload();
+        playerListener.reload();
         economy.reload();
         updateChecker.reload();
         stopPlaceholders();
@@ -191,6 +207,7 @@ public class DyHomes extends JavaPlugin {
     public RankRules ranks() { return ranks; }
     public TeleportService teleports() { return teleports; }
     public PublicHomeIndex publicHomes() { return publicHomes; }
+    public dev.dyhomes.storage.SharedHomeIndex sharedHomes() { return sharedHomes; }
     public BackService back() { return back; }
     public dev.dyhomes.teleport.TpaService tpa() { return tpa; }
     public MapService maps() { return maps; }
@@ -219,19 +236,32 @@ public class DyHomes extends JavaPlugin {
         placeholders = null;
     }
 
-    /** Builds public-homes.yml from the homes files, for servers upgrading from a version without it. */
-    private void rebuildPublicHomes() {
+    /**
+     * Builds public-homes.yml and shared-homes.yml from the homes files, for servers upgrading from a version
+     * without them. Each homes file is read once for both.
+     */
+    private void rebuildIndexes(boolean publicIndex, boolean sharedIndex) {
         scheduler.runAsync(() -> {
             java.util.List<PublicHomeIndex.Entry> entries = new java.util.ArrayList<>();
+            java.util.List<dev.dyhomes.storage.SharedHomeIndex.Entry> shared = new java.util.ArrayList<>();
             for (java.util.UUID owner : homes.owners()) {
+                String ownerName = null;
                 for (dev.dyhomes.model.Home home : homes.peek(owner)) {
-                    if (!home.publicHome()) continue;
-                    String name = getServer().getOfflinePlayer(owner).getName();
-                    entries.add(new PublicHomeIndex.Entry(owner, name == null ? owner.toString().substring(0, 8) : name, home.name()));
+                    if (!home.publicHome() && home.invited().isEmpty()) continue;
+                    if (ownerName == null) ownerName = name(owner);
+                    if (home.publicHome()) entries.add(new PublicHomeIndex.Entry(owner, ownerName, home.name()));
+                    for (java.util.UUID guest : home.invited())
+                        shared.add(new dev.dyhomes.storage.SharedHomeIndex.Entry(owner, ownerName, home.name(), guest, name(guest)));
                 }
             }
-            publicHomes.replace(entries);
+            if (publicIndex) publicHomes.replace(entries);
+            if (sharedIndex) sharedHomes.replace(shared);
         });
+    }
+
+    private String name(java.util.UUID player) {
+        String name = getServer().getOfflinePlayer(player).getName();
+        return name == null ? player.toString().substring(0, 8) : name;
     }
 
     private void startMetrics() {
@@ -260,8 +290,8 @@ public class DyHomes extends JavaPlugin {
             YamlConfiguration existing = new YamlConfiguration();
             existing.load(file);
             YamlConfiguration defaults = YamlConfiguration.loadConfiguration(new InputStreamReader(input, StandardCharsets.UTF_8));
-            boolean changed = copyMissing(defaults, existing, legacy(fileName, "1.0.0-BETA"));
-            changed |= copyMissing(defaults, existing, legacy(fileName, "1.0.0"));
+            boolean changed = false;
+            for (String version : LEGACY_VERSIONS) changed |= copyMissing(defaults, existing, legacy(fileName, version));
             if (changed) existing.save(file);
         } catch (Exception exception) {
             getLogger().warning("Could not add missing message keys to " + fileName + ": " + exception.getMessage());

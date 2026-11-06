@@ -7,8 +7,9 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Open /tpa and /tpahere requests. Each player has at most one outgoing request; a target can have several
- * incoming ones, newest last. Requests expire after a configured time and are dropped when either player leaves.
+ * Open /tpa and /tpahere requests. Each player has at most one outgoing request, except after /tpaall, which asks
+ * every player at once; a target can have several incoming ones, newest last. Requests expire after a configured
+ * time and are dropped when either player leaves.
  */
 public class TpaService {
 
@@ -33,15 +34,57 @@ public class TpaService {
 
     public enum SendResult { SENT, REPLACED, SELF, TARGET_DISABLED }
 
-    private final Map<UUID, Request> outgoing = new ConcurrentHashMap<>();
+    private record Key(UUID sender, UUID target) {
+    }
+
+    private final Map<Key, Request> outgoing = new ConcurrentHashMap<>();
     private final Map<UUID, Boolean> disabled = new ConcurrentHashMap<>();
+    /** When each player last sent a request, for tpa.request-cooldown. */
+    private final Map<UUID, Long> lastSent = new ConcurrentHashMap<>();
 
     public synchronized SendResult send(UUID sender, String senderName, UUID target, String targetName, Direction direction,
                                         long lifetimeMillis, long now) {
         if (sender.equals(target)) return SendResult.SELF;
         if (disabled.getOrDefault(target, false)) return SendResult.TARGET_DISABLED;
-        Request previous = outgoing.put(sender, new Request(sender, senderName, target, targetName, direction, now + lifetimeMillis));
-        return previous != null && !previous.expired(now) ? SendResult.REPLACED : SendResult.SENT;
+        boolean replaced = removeFrom(sender, now);
+        outgoing.put(new Key(sender, target), new Request(sender, senderName, target, targetName, direction, now + lifetimeMillis));
+        lastSent.put(sender, now);
+        return replaced ? SendResult.REPLACED : SendResult.SENT;
+    }
+
+    /**
+     * /tpaall: replaces the sender's requests with a /tpahere request to each given player who accepts requests.
+     * Returns the players who were asked.
+     */
+    public synchronized List<UUID> sendAll(UUID sender, String senderName, Map<UUID, String> targets, long lifetimeMillis, long now) {
+        removeFrom(sender, now);
+        List<UUID> asked = new ArrayList<>();
+        targets.forEach((target, targetName) -> {
+            if (target.equals(sender) || disabled.getOrDefault(target, false)) return;
+            outgoing.put(new Key(sender, target), new Request(sender, senderName, target, targetName, Direction.HERE, now + lifetimeMillis));
+            asked.add(target);
+        });
+        if (!asked.isEmpty()) lastSent.put(sender, now);
+        return asked;
+    }
+
+    /** Milliseconds until the sender may send another request under tpa.request-cooldown; 0 when they may now. */
+    public long cooldownRemaining(UUID sender, long cooldownMillis, long now) {
+        if (cooldownMillis <= 0) return 0L;
+        Long last = lastSent.get(sender);
+        return last == null ? 0L : Math.max(0L, last + cooldownMillis - now);
+    }
+
+    /** Removes the sender's requests; true when one of them was still open. */
+    private boolean removeFrom(UUID sender, long now) {
+        boolean open = false;
+        for (var iterator = outgoing.values().iterator(); iterator.hasNext(); ) {
+            Request request = iterator.next();
+            if (!request.sender().equals(sender)) continue;
+            open |= !request.expired(now);
+            iterator.remove();
+        }
+        return open;
     }
 
     /** Open requests sent to the target, oldest first. */
@@ -63,20 +106,26 @@ public class TpaService {
         Request chosen = null;
         if (senderName == null) chosen = open.get(open.size() - 1);
         else for (Request request : open) if (request.senderName().equalsIgnoreCase(senderName)) chosen = request;
-        if (chosen != null) outgoing.remove(chosen.sender(), chosen);
+        if (chosen != null) outgoing.remove(new Key(chosen.sender(), chosen.target()), chosen);
         return chosen;
     }
 
-    /** Withdraws the sender's own request; returns it, or null when there was none. */
-    public synchronized Request cancel(UUID sender, long now) {
-        Request request = outgoing.remove(sender);
-        return request == null || request.expired(now) ? null : request;
+    /** Withdraws the sender's own open requests (several after /tpaall); empty when there were none. */
+    public synchronized List<Request> cancel(UUID sender, long now) {
+        List<Request> open = new ArrayList<>();
+        for (var iterator = outgoing.values().iterator(); iterator.hasNext(); ) {
+            Request request = iterator.next();
+            if (!request.sender().equals(sender)) continue;
+            if (!request.expired(now)) open.add(request);
+            iterator.remove();
+        }
+        return open;
     }
 
     /** Drops every request the player sent or received, for example when they leave. */
     public synchronized void forget(UUID player) {
-        outgoing.remove(player);
-        outgoing.values().removeIf(request -> request.target().equals(player));
+        outgoing.values().removeIf(request -> request.sender().equals(player) || request.target().equals(player));
+        // lastSent is kept, so leaving and joining again does not skip tpa.request-cooldown.
     }
 
     /** Turns incoming requests off or on for a player; returns the new state (true = accepting). */
@@ -98,5 +147,6 @@ public class TpaService {
 
     public synchronized void clear() {
         outgoing.clear();
+        lastSent.clear();
     }
 }

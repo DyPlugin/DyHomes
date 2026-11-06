@@ -114,10 +114,16 @@ public class MapService {
                     warp.location().world(), warp.location().x(), warp.location().y(), warp.location().z()));
         }
         if (plugin.getConfig().getBoolean("maps.public-homes", false) && plugin.getConfig().getBoolean("public-homes.enabled", true)) {
+            // Each owner's homes are read once, however many public homes they have.
+            Map<java.util.UUID, Map<String, Home>> owners = new java.util.HashMap<>();
             for (PublicHomeIndex.Entry entry : plugin.publicHomes().entries()) {
-                Home home = plugin.homeStore().peek(entry.owner()).stream()
-                        .filter(found -> found.key().equals(Names.key(entry.home())) && found.publicHome()).findFirst().orElse(null);
-                if (home == null) continue;
+                Map<String, Home> owned = owners.computeIfAbsent(entry.owner(), owner -> {
+                    Map<String, Home> byKey = new java.util.HashMap<>();
+                    for (Home found : plugin.homeStore().peek(owner)) byKey.put(found.key(), found);
+                    return byKey;
+                });
+                Home home = owned.get(Names.key(entry.home()));
+                if (home == null || !home.publicHome()) continue;
                 points.add(new MapPoint("dyhomes_home_" + entry.owner() + "_" + home.key(),
                         plain(plugin.messages().get(console, "map.home", Map.of("{name}", home.name(), "{player}", entry.ownerName()))),
                         home.location().world(), home.location().x(), home.location().y(), home.location().z()));

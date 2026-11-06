@@ -41,9 +41,9 @@ public class BackService {
     }
 
     private void remember(Player player, Location location) {
-        boolean excluded = config.get().getStringList("back.disabled-worlds").stream()
-                .anyMatch(world -> world.equalsIgnoreCase(location.getWorld().getName()));
-        if (!excluded) last.put(player.getUniqueId(), SavedLocation.of(location));
+        String name = location.getWorld().getName();
+        for (String world : config.get().getStringList("back.disabled-worlds")) if (world.equalsIgnoreCase(name)) return;
+        last.put(player.getUniqueId(), SavedLocation.of(location));
     }
 
     /** The remembered place, or null. */

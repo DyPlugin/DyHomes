@@ -9,18 +9,19 @@ import org.bukkit.configuration.file.YamlConfiguration;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.LinkedHashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Logger;
 
 /**
- * Homes in homes/&lt;uuid&gt;.yml, one file per player, loaded on first use and kept until the player leaves.
+ * Homes in homes/&lt;uuid&gt;.yml, one file per player, loaded on login (or first use) and kept until the player leaves.
+ * Each player's homes are kept sorted by name.
  * A file that cannot be read is never written over: its owner's homes stay read-only until it is fixed.
  */
 public class HomeStore {
@@ -34,12 +35,11 @@ public class HomeStore {
         this.logger = logger;
     }
 
+    /** A player's homes sorted by name. Homes are kept sorted, so this is a plain copy. */
     public List<Home> homes(UUID owner) {
         Map<String, Home> homes = loaded(owner);
         synchronized (homes) {
-            List<Home> list = new ArrayList<>(homes.values());
-            list.sort(Comparator.comparing(Home::key));
-            return list;
+            return new ArrayList<>(homes.values());
         }
     }
 
@@ -48,9 +48,41 @@ public class HomeStore {
         Map<String, Home> cached = cache.get(owner);
         if (cached != null) return homes(owner);
         Map<String, Home> read = read(owner);
-        List<Home> list = read == null ? new ArrayList<>() : new ArrayList<>(read.values());
-        list.sort(Comparator.comparing(Home::key));
-        return list;
+        return read == null ? new ArrayList<>() : new ArrayList<>(read.values());
+    }
+
+    /**
+     * Reads a player's homes into memory ahead of time, so the first /home does not read the disk on the server
+     * thread. Called off the server thread while the player is logging in.
+     */
+    public void preload(UUID owner) {
+        loaded(owner);
+    }
+
+    /**
+     * Renames a home and writes the file; the renamed home is returned, or null when there is no such home.
+     * Fails when another home already has the new name. Nothing changes if writing fails.
+     */
+    public Home rename(UUID owner, String name, String newName) throws IOException {
+        Map<String, Home> homes = loaded(owner);
+        synchronized (homes) {
+            if (unreadable.contains(owner)) throw new IOException("homes file for " + owner + " is unreadable");
+            Home previous = homes.get(Names.key(name));
+            if (previous == null) return null;
+            Home renamed = previous.withName(newName);
+            if (!renamed.key().equals(previous.key()) && homes.containsKey(renamed.key()))
+                throw new IllegalArgumentException("a home named " + newName + " already exists");
+            homes.remove(previous.key());
+            homes.put(renamed.key(), renamed);
+            try {
+                write(owner, homes);
+            } catch (IOException failure) {
+                homes.remove(renamed.key());
+                homes.put(previous.key(), previous);
+                throw failure;
+            }
+            return renamed;
+        }
     }
 
     public Optional<Home> home(UUID owner, String name) {
@@ -136,13 +168,13 @@ public class HomeStore {
             Map<String, Home> homes = read(key);
             if (homes != null) return homes;
             unreadable.add(key);
-            return new LinkedHashMap<>();
+            return new TreeMap<>();
         });
     }
 
     /** The player's homes, or null when the file exists but cannot be read. */
     private Map<String, Home> read(UUID owner) {
-        Map<String, Home> homes = new LinkedHashMap<>();
+        Map<String, Home> homes = new TreeMap<>();
         File file = file(owner);
         try {
             YamlConfiguration data = YamlFiles.load(file);
@@ -156,7 +188,7 @@ public class HomeStore {
                     continue;
                 }
                 homes.put(Names.key(name), new Home(owner, name, location, entry.getLong("created", 0L),
-                        entry.getBoolean("public", false)));
+                        entry.getBoolean("public", false), entry.getString("description"), invited(entry)));
             }
         } catch (Exception exception) {
             logger.severe("Could not read " + file.getPath() + "; these homes stay read-only until the file is fixed: "
@@ -178,9 +210,24 @@ public class HomeStore {
             entry.set("name", home.name());
             entry.set("created", home.createdAt());
             entry.set("public", home.publicHome() ? true : null);
+            entry.set("description", home.description());
+            entry.set("invited", home.invited().isEmpty() ? null
+                    : home.invited().stream().map(UUID::toString).sorted().toList());
             home.location().write(entry);
         }
         YamlFiles.save(data, file);
+    }
+
+    private static Set<UUID> invited(ConfigurationSection entry) {
+        Set<UUID> invited = new HashSet<>();
+        for (String value : entry.getStringList("invited")) {
+            try {
+                invited.add(UUID.fromString(value.trim()));
+            } catch (IllegalArgumentException ignored) {
+                // Not a player id; skipped.
+            }
+        }
+        return invited;
     }
 
     private File file(UUID owner) {
