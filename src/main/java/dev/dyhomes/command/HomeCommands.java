@@ -117,21 +117,53 @@ public class HomeCommands implements CommandExecutor, TabCompleter {
                 messages.get(sender, "commands.home") + " " + shown + " " + messages.get(sender, "words.force"), Commands.force(args, 1));
     }
 
-    /** /home owner:home for a player the owner invited. The owner's file decides; the owner's claim access applies. */
+    /**
+     * /home owner:home for a player the owner invited. The owner's file decides, read off the server thread when the
+     * owner is offline; the owner's claim access applies.
+     */
     private void visitShared(Player player, Target target, String[] args) {
-        Home home = homes.home(target.owner, target.name).orElse(null);
         release(target);
-        if (home == null || !home.invites(player.getUniqueId())) {
-            // Deleted or no longer shared since the list was written: drop it from the list.
-            if (home == null) sharedHomes.update(new Home(target.owner, target.name, null, 0L), target.ownerName, false, this::playerName);
-            else sharedHomes.update(home, target.ownerName, true, this::playerName);
-            messages.send(player, "homes.not-found", Map.of("{name}", target.ownerName + ":" + target.name));
+        boolean force = Commands.force(args, 1);
+        withHomes(player, target.owner, owned -> {
+            Home home = find(owned, target.name);
+            if (home == null || !home.invites(player.getUniqueId())) {
+                // Deleted or no longer shared since the list was written: drop it from the list.
+                if (home == null) sharedHomes.update(new Home(target.owner, target.name, null, 0L), target.ownerName, false, this::playerName);
+                else sharedHomes.update(home, target.ownerName, true, this::playerName);
+                messages.send(player, "homes.not-found", Map.of("{name}", target.ownerName + ":" + target.name));
+                return;
+            }
+            String shown = target.ownerName + ":" + home.name();
+            teleports.request(player, TeleportKind.HOME, shown, home.location().toLocation(),
+                    messages.get(player, "commands.home") + " " + shown + " " + messages.get(player, "words.force"), force, target.owner);
+        });
+    }
+
+    /**
+     * Runs {@code then} with an owner's homes on the player's own thread. The homes of an offline owner are read off
+     * the server thread first; homes in memory are used at once.
+     */
+    private void withHomes(Player player, UUID owner, java.util.function.Consumer<List<Home>> then) {
+        java.util.concurrent.CompletableFuture<List<Home>> read = homes.peekAsync(owner);
+        if (read.isDone()) {
+            then.accept(read.join());
             return;
         }
-        String shown = target.ownerName + ":" + home.name();
-        teleports.request(player, TeleportKind.HOME, shown, home.location().toLocation(),
-                messages.get(player, "commands.home") + " " + shown + " " + messages.get(player, "words.force"),
-                Commands.force(args, 1), target.owner);
+        read.whenComplete((owned, failure) -> {
+            if (failure != null) {
+                plugin.getLogger().warning("Could not read the homes of " + owner + ": " + failure);
+                return;
+            }
+            plugin.scheduler().run(player, () -> {
+                if (player.isOnline()) then.accept(owned);
+            });
+        });
+    }
+
+    private static Home find(List<Home> owned, String name) {
+        String key = Names.key(name);
+        for (Home home : owned) if (home.key().equals(key)) return home;
+        return null;
     }
 
     private void list(CommandSender sender, String[] args) {
@@ -180,7 +212,7 @@ public class HomeCommands implements CommandExecutor, TabCompleter {
         if (args.length == 0) listShared(sender, owner);
     }
 
-    /** Hover lines for a home in /homes: its description and who it is shared with; null when there is neither. */
+    /** Hover lines for a home in /homes: its description, where it is, whether it is public and who it is shared with. */
     private String details(CommandSender sender, Home home) {
         if (home == null) return null;
         StringBuilder text = new StringBuilder();
@@ -193,7 +225,13 @@ public class HomeCommands implements CommandExecutor, TabCompleter {
                 text.append(messages.get(sender, "list.hover-shared", Map.of("{players}", String.join(", ", guests))));
             }
         }
-        return text.length() == 0 ? null : text.toString();
+        if (home.publicHome() && plugin.getConfig().getBoolean("public-homes.enabled", true)) {
+            if (text.length() > 0) text.append('\n');
+            text.append(messages.get(sender, "list.hover-public"));
+        }
+        if (text.length() > 0) text.append('\n');
+        text.append(Commands.location(sender, messages, home.location()));
+        return text.toString();
     }
 
     /** The homes other players shared with this player, under their own homes in /homes. */
@@ -495,13 +533,19 @@ public class HomeCommands implements CommandExecutor, TabCompleter {
         Target target = target(sender, args[0], false);
         if (target == null) return;
         try {
-            deleteHome(sender, target);
+            deleteHome(sender, target, !plugin.getConfig().getBoolean("homes.delete-confirm", false) || confirmed(sender, args, 1));
         } finally {
             release(target);
         }
     }
 
-    private void deleteHome(CommandSender sender, Target target) {
+    /** "confirm", the Turkish "onayla" or the word of the sender's language, after the home name. */
+    private boolean confirmed(CommandSender sender, String[] args, int index) {
+        return args.length > index && Commands.matches(args[index], "confirm", "onayla",
+                messages.get(sender, "words.confirm").toLowerCase(java.util.Locale.ROOT));
+    }
+
+    private void deleteHome(CommandSender sender, Target target, boolean confirmed) {
         Home home = homes.home(target.owner, target.name).orElse(null);
         if (home == null) {
             messages.send(sender, "homes.not-found", Map.of("{name}", target.name));
@@ -509,6 +553,14 @@ public class HomeCommands implements CommandExecutor, TabCompleter {
         }
         if (homes.locked(target.owner)) {
             messages.send(sender, "homes.storage-locked");
+            return;
+        }
+        if (!confirmed) {
+            // homes.delete-confirm: nothing is deleted until the command is repeated with the confirm word.
+            String shown = target.other ? target.ownerName + ":" + home.name() : home.name();
+            String command = messages.get(sender, "commands.delhome") + " " + shown + " " + messages.get(sender, "words.confirm");
+            messages.send(sender, "homes.delete-confirm", Map.of("{name}", shown, "{command}", command));
+            Commands.button(sender, messages, "homes.confirm-button", "homes.confirm-hover", command, "homes.delete-confirm-hint");
             return;
         }
         HomeDeleteEvent event = new HomeDeleteEvent(sender, home);
@@ -604,18 +656,19 @@ public class HomeCommands implements CommandExecutor, TabCompleter {
             return;
         }
         PublicHomeIndex.Entry entry = matches.get(0);
+        boolean force = Commands.force(args, 1);
         // The owner's file decides: a home closed or deleted since the index was written is not visited.
-        Home home = homes.peek(entry.owner()).stream()
-                .filter(found -> found.key().equals(Names.key(entry.home())) && found.publicHome()).findFirst().orElse(null);
-        if (home == null) {
-            publicHomes.update(new Home(entry.owner(), entry.home(), null, 0L), entry.ownerName(), false);
-            messages.send(sender, "public.not-found", Map.of("{name}", args[0]));
-            return;
-        }
-        String shown = entry.ownerName() + ":" + home.name();
-        teleports.request(player, TeleportKind.HOME, shown, home.location().toLocation(),
-                messages.get(sender, "commands.phome") + " " + shown + " " + messages.get(sender, "words.force"),
-                Commands.force(args, 1), entry.owner());
+        withHomes(player, entry.owner(), owned -> {
+            Home home = find(owned, entry.home());
+            if (home == null || !home.publicHome()) {
+                publicHomes.update(new Home(entry.owner(), entry.home(), null, 0L), entry.ownerName(), false);
+                messages.send(sender, "public.not-found", Map.of("{name}", args[0]));
+                return;
+            }
+            String shown = entry.ownerName() + ":" + home.name();
+            teleports.request(player, TeleportKind.HOME, shown, home.location().toLocation(),
+                    messages.get(sender, "commands.phome") + " " + shown + " " + messages.get(sender, "words.force"), force, entry.owner());
+        });
     }
 
     /** /phomes [player] lists every public home, or one player's. */
@@ -734,6 +787,9 @@ public class HomeCommands implements CommandExecutor, TabCompleter {
         }
         if (args.length == 2 && (name.equals("home") || name.equals("phome"))) {
             return Commands.complete(args[1], List.of(messages.get(sender, "words.force")));
+        }
+        if (args.length == 2 && name.equals("delhome") && plugin.getConfig().getBoolean("homes.delete-confirm", false)) {
+            return Commands.complete(args[1], List.of(messages.get(sender, "words.confirm")));
         }
         if (args.length == 1 && name.equals("homes") && sender.hasPermission("dyhomes.admin.others")) {
             return Commands.complete(args[0], plugin.getServer().getOnlinePlayers().stream().map(Player::getName).toList());

@@ -16,23 +16,55 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
 import java.util.logging.Logger;
 
 /**
  * Homes in homes/&lt;uuid&gt;.yml, one file per player, loaded on login (or first use) and kept until the player leaves.
  * Each player's homes are kept sorted by name.
  * A file that cannot be read is never written over: its owner's homes stay read-only until it is fixed.
+ * With an executor, files are written off the calling thread: quick changes in a row become one write, and a file
+ * is always brought up to date before it is read again.
  */
 public class HomeStore {
     private final File folder;
     private final Logger logger;
     private final Map<UUID, Map<String, Home>> cache = new ConcurrentHashMap<>();
     private final Set<UUID> unreadable = ConcurrentHashMap.newKeySet();
+    private final Executor io;
+    /** One writer per player whose file was changed; kept so a pending write is never read past. */
+    private final Map<UUID, DeferredWriter> writers = new ConcurrentHashMap<>();
 
     public HomeStore(File dataFolder, Logger logger) {
+        this(dataFolder, logger, null);
+    }
+
+    /** With an executor, homes files are written and offline players' files read off the calling thread. */
+    public HomeStore(File dataFolder, Logger logger, Executor io) {
         this.folder = new File(dataFolder, "homes");
         this.logger = logger;
+        this.io = io;
+    }
+
+    /** True when the player's homes are in memory, so reading them needs no disk access. */
+    public boolean cached(UUID owner) {
+        return cache.containsKey(owner);
+    }
+
+    /**
+     * A player's homes like {@link #peek(UUID)}, read off the calling thread when they are not in memory. Completes
+     * at once for players whose homes are in memory, or when no executor was given.
+     */
+    public CompletableFuture<List<Home>> peekAsync(UUID owner) {
+        if (io == null || cache.containsKey(owner)) return CompletableFuture.completedFuture(peek(owner));
+        return CompletableFuture.supplyAsync(() -> peek(owner), io);
+    }
+
+    /** Writes every pending change now; called when the plugin stops. */
+    public void flush() {
+        for (DeferredWriter writer : writers.values()) writer.flush();
     }
 
     /** A player's homes sorted by name. Homes are kept sorted, so this is a plain copy. */
@@ -176,6 +208,8 @@ public class HomeStore {
     private Map<String, Home> read(UUID owner) {
         Map<String, Home> homes = new TreeMap<>();
         File file = file(owner);
+        DeferredWriter writer = writers.get(owner);
+        if (writer != null) writer.flush(); // A change still waiting to be written is what the file will hold.
         try {
             YamlConfiguration data = YamlFiles.load(file);
             ConfigurationSection section = data.getConfigurationSection("homes");
@@ -200,10 +234,19 @@ public class HomeStore {
 
     private void write(UUID owner, Map<String, Home> homes) throws IOException {
         File file = file(owner);
+        if (io != null) {
+            // Serialised here, in memory; written in the background.
+            writers.computeIfAbsent(owner, key -> new DeferredWriter(file, logger, io)).submit(homes.isEmpty() ? null : serialise(homes));
+            return;
+        }
         if (homes.isEmpty()) {
             java.nio.file.Files.deleteIfExists(file.toPath());
             return;
         }
+        YamlFiles.write(serialise(homes), file);
+    }
+
+    private static String serialise(Map<String, Home> homes) {
         YamlConfiguration data = new YamlConfiguration();
         for (Home home : homes.values()) {
             ConfigurationSection entry = data.createSection("homes." + home.key());
@@ -215,7 +258,7 @@ public class HomeStore {
                     : home.invited().stream().map(UUID::toString).sorted().toList());
             home.location().write(entry);
         }
-        YamlFiles.save(data, file);
+        return data.saveToString();
     }
 
     private static Set<UUID> invited(ConfigurationSection entry) {

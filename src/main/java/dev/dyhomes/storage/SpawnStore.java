@@ -19,14 +19,27 @@ public class SpawnStore {
     /** Spawns per world, by lower-case world name. */
     private volatile Map<String, SavedLocation> worlds = Map.of();
     private volatile boolean locked;
+    private final DeferredWriter writer;
 
     public SpawnStore(File dataFolder, Logger logger) {
+        this(dataFolder, logger, null);
+    }
+
+    /** With an executor, spawn.yml is written off the calling thread; null writes at once. */
+    public SpawnStore(File dataFolder, Logger logger, java.util.concurrent.Executor io) {
         this.file = new File(dataFolder, "spawn.yml");
         this.logger = logger;
+        this.writer = io == null ? null : new DeferredWriter(file, logger, io);
         reload();
     }
 
+    /** Writes a pending change now; called when the plugin stops. */
+    public void flush() {
+        if (writer != null) writer.flush();
+    }
+
     public synchronized void reload() {
+        flush();
         try {
             YamlConfiguration data = YamlFiles.load(file);
             spawn = SavedLocation.read(data.getConfigurationSection("spawn"));
@@ -79,6 +92,7 @@ public class SpawnStore {
         if (global != null) global.write(data.createSection("spawn"));
         for (Map.Entry<String, SavedLocation> entry : new TreeMap<>(perWorld).entrySet())
             entry.getValue().write(data.createSection("worlds." + entry.getKey().replace('.', '_'))); // The world name is inside.
-        YamlFiles.save(data, file);
+        if (writer != null) writer.submit(data.saveToString());
+        else YamlFiles.save(data, file);
     }
 }

@@ -13,6 +13,11 @@ import dev.dyhomes.storage.HomeStore;
 import dev.dyhomes.storage.PlayerDataStore;
 import dev.dyhomes.storage.SpawnStore;
 import dev.dyhomes.storage.WarpStore;
+import net.md_5.bungee.api.chat.BaseComponent;
+import net.md_5.bungee.api.chat.ClickEvent;
+import net.md_5.bungee.api.chat.HoverEvent;
+import net.md_5.bungee.api.chat.TextComponent;
+import net.md_5.bungee.api.chat.hover.content.Text;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
@@ -49,7 +54,7 @@ public class DyHomesCommand implements CommandExecutor, TabCompleter {
 
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
-        if (args.length == 0 || Commands.matches(args[0], "help", "yardım", "yardim")) help(sender);
+        if (args.length == 0 || Commands.matches(args[0], "help", "yardım", "yardim")) help(sender, args.length > 1 ? args[1] : null);
         else if (Commands.matches(args[0], "language", "lang", "dil")) language(sender, args);
         else if (Commands.matches(args[0], "reload", "yenile")) reload(sender);
         else if (Commands.matches(args[0], "import", "aktar")) importData(sender, args);
@@ -57,11 +62,100 @@ public class DyHomesCommand implements CommandExecutor, TabCompleter {
         return true;
     }
 
-    private void help(CommandSender sender) {
-        for (String line : messages.getList(sender, "help.player")) sender.sendMessage(line);
-        if (sender.hasPermission("dyhomes.setwarp") || sender.hasPermission("dyhomes.setspawn") || sender.hasPermission("dyhomes.admin")) {
-            for (String line : messages.getList(sender, "help.admin")) sender.sendMessage(line);
+    /** Help lines per page in game; the console always gets every line. */
+    static final int HELP_PAGE_SIZE = 10;
+
+    /**
+     * /dyhomes help [page]: the player commands, then the admin commands for those who may use them, in pages.
+     * In game each command can be clicked to type it, and the footer has clickable previous and next buttons.
+     */
+    private void help(CommandSender sender, String pageArgument) {
+        List<String> player = messages.getList(sender, "help.player");
+        String header = player.isEmpty() ? "" : player.get(0);
+        List<String> lines = new ArrayList<>(player.subList(Math.min(1, player.size()), player.size()));
+        if (sender.hasPermission("dyhomes.setwarp") || sender.hasPermission("dyhomes.setspawn") || sender.hasPermission("dyhomes.admin"))
+            lines.addAll(messages.getList(sender, "help.admin"));
+        if (!(sender instanceof Player target)) {
+            sender.sendMessage(header);
+            for (String line : lines) sender.sendMessage(line);
+            return;
         }
+        int pages = Math.max(1, (lines.size() + HELP_PAGE_SIZE - 1) / HELP_PAGE_SIZE);
+        int page = 1;
+        try {
+            if (pageArgument != null) page = Integer.parseInt(pageArgument.trim());
+        } catch (NumberFormatException ignored) {
+            // Not a number: the first page.
+        }
+        page = Math.max(1, Math.min(pages, page));
+        sender.sendMessage(header);
+        for (String line : lines.subList((page - 1) * HELP_PAGE_SIZE, Math.min(lines.size(), page * HELP_PAGE_SIZE))) helpLine(target, line);
+        if (pages > 1) helpFooter(target, page, pages);
+    }
+
+    /** One help line; its command is typed into the chat box when clicked. */
+    private void helpLine(Player player, String line) {
+        String command = helpCommand(line);
+        if (command == null) {
+            player.sendMessage(line);
+            return;
+        }
+        Text hover = new Text(messages.get(player, "help.hover-command", Map.of("{command}", command.trim())));
+        List<BaseComponent> parts = new ArrayList<>();
+        for (BaseComponent part : TextComponent.fromLegacyText(line)) {
+            part.setClickEvent(new ClickEvent(ClickEvent.Action.SUGGEST_COMMAND, command));
+            part.setHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, hover));
+            parts.add(part);
+        }
+        if (!send(player, parts)) player.sendMessage(line);
+    }
+
+    private void helpFooter(Player player, int page, int pages) {
+        Map<String, String> values = Map.of("{page}", String.valueOf(page), "{pages}", String.valueOf(pages));
+        List<BaseComponent> parts = new ArrayList<>();
+        if (page > 1) pageButton(player, parts, "help.previous", page - 1);
+        for (BaseComponent part : TextComponent.fromLegacyText(messages.get(player, "help.page", values))) parts.add(part);
+        if (page < pages) pageButton(player, parts, "help.next", page + 1);
+        if (!send(player, parts)) player.sendMessage(messages.get(player, "help.page", values));
+    }
+
+    private void pageButton(Player player, List<BaseComponent> parts, String key, int target) {
+        Text hover = new Text(messages.get(player, "help.hover-page", Map.of("{page}", String.valueOf(target))));
+        for (BaseComponent part : TextComponent.fromLegacyText(messages.get(player, key))) {
+            part.setClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/dyhomes help " + target));
+            part.setHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, hover));
+            parts.add(part);
+        }
+    }
+
+    private static boolean send(Player player, List<BaseComponent> parts) {
+        try {
+            player.spigot().sendMessage(parts.toArray(new BaseComponent[0]));
+            return true;
+        } catch (UnsupportedOperationException | LinkageError noChatComponents) {
+            return false;
+        }
+    }
+
+    /**
+     * The command a help line describes, as typed before its arguments ("/home ", "/dyhomes language "), or null for a
+     * line that does not start with a command (a heading).
+     */
+    static String helpCommand(String line) {
+        String plain = org.bukkit.ChatColor.stripColor(org.bukkit.ChatColor.translateAlternateColorCodes('&', line)).trim();
+        if (!plain.startsWith("/")) return null;
+        for (String separator : new String[]{" » ", " - ", " , ", ", "}) {
+            int cut = plain.indexOf(separator);
+            if (cut > 0) plain = plain.substring(0, cut);
+        }
+        StringBuilder command = new StringBuilder();
+        for (String word : plain.split(" ")) {
+            if (word.isEmpty() || word.startsWith("<") || word.startsWith("[")) break;
+            command.append(word).append(' ');
+        }
+        String result = command.toString();
+        int colon = result.indexOf('<');
+        return result.isBlank() ? null : colon > 0 ? result.substring(0, colon) : result;
     }
 
     private void language(CommandSender sender, String[] args) {

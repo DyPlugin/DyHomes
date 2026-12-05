@@ -41,7 +41,7 @@ public class DyHomes extends JavaPlugin {
 
     private static DyHomes instance;
     /** Releases whose stock message texts are bundled, so texts nobody edited follow the current wording. */
-    static final java.util.List<String> LEGACY_VERSIONS = java.util.List.of("1.0.0-BETA", "1.0.0", "1.1.0");
+    static final java.util.List<String> LEGACY_VERSIONS = java.util.List.of("1.0.0-BETA", "1.0.0", "1.1.0", "1.2.0");
 
     private Scheduler scheduler;
     private PlayerDataStore playerData;
@@ -77,12 +77,12 @@ public class DyHomes extends JavaPlugin {
         for (Language language : Language.values()) ensureMessageDefaults(language.fileName());
 
         scheduler = new Scheduler(this);
-        // Small index and preference files are written off the server thread.
+        // Every data file is written off the server thread; offline players' homes are read there too.
         java.util.concurrent.Executor io = task -> scheduler.runAsync(task);
         playerData = new PlayerDataStore(getDataFolder(), getLogger(), io);
-        homes = new HomeStore(getDataFolder(), getLogger());
-        warps = new WarpStore(getDataFolder(), getLogger());
-        spawns = new SpawnStore(getDataFolder(), getLogger());
+        homes = new HomeStore(getDataFolder(), getLogger(), io);
+        warps = new WarpStore(getDataFolder(), getLogger(), io);
+        spawns = new SpawnStore(getDataFolder(), getLogger(), io);
         publicHomes = new PublicHomeIndex(getDataFolder(), getLogger(), io);
         sharedHomes = new dev.dyhomes.storage.SharedHomeIndex(getDataFolder(), getLogger(), io);
         back = new BackService(this::getConfig);
@@ -103,7 +103,7 @@ public class DyHomes extends JavaPlugin {
         register(spawnCommands, "spawn", "setspawn");
         tpa = new dev.dyhomes.teleport.TpaService();
         dev.dyhomes.command.TpaCommands tpaCommands = new dev.dyhomes.command.TpaCommands(this, messages, teleports, tpa, playerData);
-        register(tpaCommands, "tpa", "tpahere", "tpaall", "tpaccept", "tpdeny", "tpacancel", "tpatoggle");
+        register(tpaCommands, "tpa", "tpahere", "tpaall", "tpaccept", "tpdeny", "tpacancel", "tpatoggle", "tpauto");
         getServer().getPluginManager().registerEvents(tpaCommands, this);
         register(new DyHomesCommand(this, messages, playerData, homes, warps, spawns, publicHomes), "dyhomes");
 
@@ -125,7 +125,10 @@ public class DyHomes extends JavaPlugin {
         if (teleports != null) teleports.cancelAll();
         if (maps != null) maps.stop();
         if (updateChecker != null) updateChecker.cancel();
-        // Index and preference changes still waiting to be written are written now.
+        // Changes still waiting to be written are written now.
+        if (homes != null) homes.flush();
+        if (warps != null) warps.flush();
+        if (spawns != null) spawns.flush();
         if (playerData != null) playerData.flush();
         if (publicHomes != null) publicHomes.flush();
         if (sharedHomes != null) sharedHomes.flush();
@@ -152,12 +155,22 @@ public class DyHomes extends JavaPlugin {
         saveConfig();
         for (Language language : Language.values()) ensureMessageDefaults(language.fileName());
         playerData.reload();
+        homes.flush();
         homes.clearCache();
+        // Online players' homes are read again off the server thread, so their next /home needs no disk read.
+        for (org.bukkit.entity.Player online : getServer().getOnlinePlayers()) {
+            java.util.UUID id = online.getUniqueId();
+            scheduler.runAsync(() -> {
+                if (getServer().getPlayer(id) != null) homes.preload(id);
+            });
+        }
         warps.reload();
         spawns.reload();
         publicHomes.reload();
         sharedHomes.reload();
         messages.reload();
+        teleports.reload();
+        back.reload();
         playerListener.reload();
         economy.reload();
         updateChecker.reload();
@@ -209,6 +222,8 @@ public class DyHomes extends JavaPlugin {
     public PublicHomeIndex publicHomes() { return publicHomes; }
     public dev.dyhomes.storage.SharedHomeIndex sharedHomes() { return sharedHomes; }
     public BackService back() { return back; }
+    public ClaimAccess claims() { return claims; }
+    public EconomyService economy() { return economy; }
     public dev.dyhomes.teleport.TpaService tpa() { return tpa; }
     public MapService maps() { return maps; }
     public Location spawnLocation() { return spawnCommands == null ? null : spawnCommands.spawnLocation(); }
@@ -292,7 +307,7 @@ public class DyHomes extends JavaPlugin {
             YamlConfiguration defaults = YamlConfiguration.loadConfiguration(new InputStreamReader(input, StandardCharsets.UTF_8));
             boolean changed = false;
             for (String version : LEGACY_VERSIONS) changed |= copyMissing(defaults, existing, legacy(fileName, version));
-            if (changed) existing.save(file);
+            if (changed) dev.dyhomes.storage.YamlFiles.save(existing, file);
         } catch (Exception exception) {
             getLogger().warning("Could not add missing message keys to " + fileName + ": " + exception.getMessage());
         }

@@ -24,6 +24,8 @@ homes:
     enabled: true
     # Longest description, in characters: 1-256.
     max-length: 64
+  # /delhome asks first: the home is only deleted after a click on [Delete] or /delhome <name> confirm.
+  delete-confirm: false
 
 home-sharing:
   # /homeinvite <player> <home> shares one home with one player, who then uses /home <owner>:<home>.
@@ -66,12 +68,29 @@ spawn:
   # Each world has its own spawn: /setspawn sets the spawn of the world you stand in, and /spawn and respawning lead to the
   # spawn of the player's world. Worlds without one use the server spawn (the first one set).
   per-world: false
+  # Send players to the spawn every time they join, not only the first time. dyhomes.bypass.spawn-on-join skips it.
+  on-join: false
+  # Players without a bed or respawn anchor respawn at their home named 'home' (or their only home) instead of the spawn.
+  # Their DyClaim access there still applies; without a usable home they respawn as before.
+  respawn-at-home: false
 
 warmup:
   # Seconds before a teleport; 0 teleports at once. dyhomes.bypass.warmup skips it.
   seconds: 3
   cancel-on-move: true
   cancel-on-damage: true
+
+teleport:
+  # Worlds players cannot teleport out of with /home, /warp, /spawn, /back or /tpa, for example [arena].
+  # dyhomes.bypass.worlds skips it.
+  blocked-worlds: []
+
+combat:
+  # Seconds after a fight during which a player cannot teleport; 0 turns this off. Both the player who was hit and
+  # the attacker are blocked. dyhomes.bypass.combat skips it.
+  block-seconds: 0
+  # Only damage from other players (and their arrows) counts. false: mobs count too.
+  players-only: true
 
 cooldown:
   # Seconds before the same kind of teleport can be used again; 0 is no cooldown.
@@ -115,6 +134,9 @@ tpa:
   all: true
   # Seconds a player waits between sending requests; 0 is no wait. dyhomes.bypass.cooldown skips it.
   request-cooldown: 0
+  # Allow /tpauto (dyhomes.tpauto): a player who turns it on accepts every incoming request at once. Off for each
+  # player until they turn it on.
+  auto-accept: true
 
 dyclaim:
   # With DyClaim 1.1.0 or later: homes inside someone else's claim follow that claim's trust.
@@ -126,15 +148,27 @@ dyclaim:
   use-right: teleport
 
 feedback:
+  # Show the seconds left of a warmup in the action bar above the hotbar.
+  warmup-action-bar: true
+  # Show the seconds left of a warmup as a title in the middle of the screen.
+  warmup-title: false
   sounds:
     enabled: true
     # Minecraft sound keys, for example entity.enderman.teleport or block.note_block.pling. Empty plays nothing.
     warmup: block.note_block.pling
+    # Played every second of the warmup after the first, for example block.note_block.hat.
+    countdown: ''
     success: entity.enderman.teleport
     failed: block.note_block.bass
     cancel: block.note_block.bass
     volume: 1.0
     pitch: 1.0
+  particles:
+    # Particles around the player while waiting and where they arrive. Particle names such as portal,
+    # reverse_portal, happy_villager or end_rod; empty shows none.
+    enabled: true
+    warmup: portal
+    arrival: reverse_portal
 
 maps:
   # Warps as markers on BlueMap, Dynmap and squaremap when they are installed. Dynmap and squaremap are not used on Folia.

@@ -72,6 +72,7 @@ class TeleportServiceTest {
 
     @Test void warmupThenTeleportThenCooldown() {
         config.set("cooldown.home", 30);
+        service.reload();
         service.request(player, TeleportKind.HOME, "base", destination, "/home base force", false);
         verify(messages).send(eq(player), eq("teleport.warmup"), anyMap());
         assertTrue(service.hasPending(player));
@@ -99,6 +100,7 @@ class TeleportServiceTest {
     @Test void anUnsafeDestinationIsRefusedWithAHintAndForceSkipsTheCheck() {
         when(scheduler.supplyAt(any(), any())).thenAnswer(call -> CompletableFuture.completedFuture(SafetyCheck.Result.HAZARD));
         config.set("warmup.seconds", 0);
+        service.reload();
         service.request(player, TeleportKind.HOME, "base", destination, "/home base force", false);
         verify(messages).send(eq(player), eq("teleport.unsafe-hazard"), anyMap());
         ArgumentCaptor<Map<String, String>> values = ArgumentCaptor.captor();
@@ -111,6 +113,7 @@ class TeleportServiceTest {
 
     @Test void claimAccessIsCheckedForHomesOnly() {
         config.set("warmup.seconds", 0);
+        service.reload();
         when(claims.canUse(any(), any())).thenReturn(ClaimAccess.Result.DENIED);
         service.request(player, TeleportKind.HOME, "base", destination, null, false);
         verify(messages).send(eq(player), eq("teleport.claim-denied"), anyMap());
@@ -123,6 +126,7 @@ class TeleportServiceTest {
 
     @Test void priceIsChargedOnlyOnSuccessAndRefundedOnFailure() {
         config.set("warmup.seconds", 0);
+        service.reload();
         when(economy.price(player, EconomyService.Action.SPAWN)).thenReturn(50.0);
         when(economy.has(player, 50.0)).thenReturn(false);
         service.request(player, TeleportKind.SPAWN, null, destination, null, false);

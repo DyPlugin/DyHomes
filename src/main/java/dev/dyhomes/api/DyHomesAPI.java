@@ -44,7 +44,7 @@ public final class DyHomesAPI {
     }
 
     public static List<Warp> getWarps() {
-        return plugin().warpStore().warps();
+        return new java.util.ArrayList<>(plugin().warpStore().warps());
     }
 
     public static Optional<Warp> getWarp(String name) {

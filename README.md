@@ -6,7 +6,20 @@
 
 DyHomes is a command-based homes plugin for survival, SMP and economy servers. Players set homes and return to them, server owners create warps and a spawn, and everything stays light: no GUI, no database server, one JAR for every server build.
 
-DyHomes combines named homes with rank limits, public homes, /back, warps, spawn handling, destination safety checks, DyClaim trust support, web-map markers and optional prices with a familiar command-based workflow. **Version 1.2.0** adds homes shared with one player, renaming and describing homes, warp categories with their own prices and permissions, per-world spawns, `/tpaall` and a request cooldown, and makes the plugin lighter on busy servers.
+DyHomes combines named homes with rank limits, public homes, /back, warps, spawn handling, destination safety checks, DyClaim trust support, web-map markers and optional prices with a familiar command-based workflow. **Version 1.3.0** adds `/tpauto`, combat blocking, worlds players cannot teleport out of, respawning at home, the spawn on every join and a delete confirmation, gives teleports a countdown with particles, and keeps every data write off the server thread.
+
+## New in 1.3.0
+
+- **`/tpauto`** accepts incoming teleport requests at once, for players who turn it on (`tpa.auto-accept`).
+- **Combat blocking:** `combat.block-seconds` stops players from teleporting for a while after a fight (off by default).
+- **Blocked worlds:** `teleport.blocked-worlds` lists worlds, such as an arena, players cannot teleport out of.
+- **Respawn at home:** `spawn.respawn-at-home` brings players without a bed back to their home (off by default).
+- **Spawn on every join:** `spawn.on-join` sends players to the spawn each time they join (off by default).
+- **Delete confirmation:** `homes.delete-confirm` makes `/delhome` ask first (off by default).
+- **Teleport countdown** in the action bar or as a title, with particles while waiting and on arrival.
+- **Nicer lists and help:** home and warp lists show world, coordinates, price and category on hover; `/dyhomes help` has clickable pages.
+- **Lighter:** homes, warps and spawn are written in the background, offline players' public and shared homes are read in the background, and messages and settings are looked up once.
+- **Fixes:** `/back` after joining or respawning on Folia, and messages sent while a reload runs on Folia.
 
 ---
 
@@ -28,15 +41,19 @@ DyHomes combines named homes with rank limits, public homes, /back, warps, spawn
 
 **Organised warps.** `/setwarp <name> <category>` sorts warps into categories; `/warps` shows them as clickable names and `/warps <category>` lists one. A warp in `warps.yml` can have its own `price` and `permission`.
 
-**Teleport requests.** `/tpa <player>` asks to go to a player and `/tpahere <player>` asks them to come to you; they answer with a click. The usual warmup, safety check, cooldown and price apply, and `/back` works afterwards. Administrators can ask everyone at once with `/tpaall`, and `tpa.request-cooldown` spaces out requests. With EssentialsX installed, its `/tpa` keeps working unless you set `tpa.enabled: true`.
+**Teleport requests.** `/tpa <player>` asks to go to a player and `/tpahere <player>` asks them to come to you; they answer with a click, or accept everything at once with `/tpauto`. The usual warmup, safety check, cooldown and price apply, and `/back` works afterwards. Administrators can ask everyone at once with `/tpaall`, and `tpa.request-cooldown` spaces out requests. With EssentialsX installed, its `/tpa` keeps working unless you set `tpa.enabled: true`.
 
 **Never lost.** `/back` returns to where you last teleported from or died, with its own cooldown and price.
+
+**Fair fights.** `combat.block-seconds` keeps players from teleporting away right after a fight, and `teleport.blocked-worlds` keeps them in event or arena worlds until they leave the normal way.
+
+**A clear countdown.** The seconds left before a teleport appear in the action bar or as a title, with particles while waiting and where the player arrives.
 
 **Easy switch.** `/dyhomes import essentials` copies homes, warps and the spawn from EssentialsX, and `/dyhomes import huskhomes` copies homes (including public ones) and warps from a HuskHomes SQLite database. Nothing already in DyHomes is replaced, and the other plugin's files are only read.
 
 **On your web map.** Warps, and optionally public homes, appear as markers on BlueMap, Dynmap and squaremap when one is installed.
 
-**Five languages.** English, Turkish, German, Spanish and Russian, picked from the player's Minecraft language or their own choice. Turkish players also get Turkish commands such as `/ev`, `/evler` and `/evayarla`. Messages accept `&` colour codes everywhere and MiniMessage tags on Paper, Purpur and Folia.
+**Five languages.** English, Turkish, German, Spanish and Russian, picked from the player's Minecraft language or their own choice. Messages accept `&` colour codes everywhere and MiniMessage tags on Paper, Purpur and Folia.
 
 ---
 
@@ -44,49 +61,51 @@ DyHomes combines named homes with rank limits, public homes, /back, warps, spawn
 
 | Server | JAR |
 | --- | --- |
-| Bukkit, Spigot, Paper, Purpur, Folia | `DyHomes-1.2.0.jar` |
+| Bukkit, Spigot, Paper, Purpur, Folia | `DyHomes-1.3.0.jar` |
 
 Java 17 bytecode; use the Java runtime your server needs. Release listing: Minecraft 1.20.x through 26.x. The latest live checks (DyHomes 1.1.0) used Purpur 1.20.4, Folia 1.20.4, Paper 26.2 and Spigot 26.3; see the [verification record](docs/verification.md).
 
-[Downloads](https://github.com/DyPlugin/DyHomes/releases/tag/1.2.0) · [Changelog](CHANGELOG.md)
+[Downloads](https://github.com/DyPlugin/DyHomes/releases/tag/1.3.0) · [Changelog](CHANGELOG.md)
 
 ## Commands
 
-| Command | Turkish | Purpose |
-|---|---|---|
-| `/home [name]` | `/ev` | Teleport to a home; without a name, to `home` or your only home |
-| `/home <name> force` | `/ev <ad> zorla` | Go even if the destination looks unsafe |
-| `/homes` | `/evler` | List your homes; names are clickable |
-| `/sethome [name]` | `/evayarla`, `/evkur` | Set a home where you stand, or move an existing one |
-| `/delhome <name>` | `/evsil` | Delete a home |
-| `/renamehome <old> <new>` | `/evadidegistir` | Rename a home |
-| `/homedesc <home> [text]` | `/evaciklama` | Describe a home, shown in `/homes`; without text, remove it |
-| `/homeinvite <player> <home>` | `/evdavet` | Share a home with one player |
-| `/homeuninvite <player> <home>` | `/evdavetsil` | Stop sharing a home with a player |
-| `/home <owner>:<home>` | `/ev <sahip>:<ev>` | Use a home shared with you |
-| `/warp [name]` | `/warp` | Teleport to a warp; without a name, list the warps |
-| `/warps [category]` | `/warplar [kategori]` | List the warps, or one category |
-| `/spawn` | `/spawn` | Teleport to the spawn (of your world, with `spawn.per-world`) |
-| `/back` | `/geri` | Return to where you last teleported from or died |
-| `/tpa <player>` | `/tpa` | Ask to teleport to a player |
-| `/tpahere <player>` | `/tpaburaya` | Ask a player to come to you |
-| `/tpaccept [player]`, `/tpdeny [player]` | `/tpkabul`, `/tpreddet` | Answer a request |
-| `/tpacancel`, `/tpatoggle` | `/tpaiptal`, `/tpakapat` | Withdraw your request, or turn incoming requests off or on |
-| `/publichome <name>` | `/evpaylas` | Open one of your homes to everyone, or close it again |
-| `/phome <player:home>` | `/acikev` | Visit a public home |
-| `/phomes [player]` | `/acikevler` | List public homes; names are clickable |
-| `/dyhomes language <auto/en/tr/de/es/ru>` | `/dyhomes dil` | Save your language |
-| `/setwarp <name> [category]` | `/warpayarla <ad> [kategori]` | Create or move a warp, optionally in a category |
-| `/delwarp <name>` | `/warpsil` | Delete a warp |
-| `/setspawn` | `/spawnayarla` | Set the spawn (of this world, with `spawn.per-world`) where you stand |
-| `/spawn <world>` | `/spawn <dünya>` | Teleport to another world's spawn |
-| `/tpaall` | `/tpaherkes` | Ask every online player to come to you |
-| `/homes <player>` | `/evler <oyuncu>` | List another player's homes |
-| `/home <player>:<name>` | `/ev <oyuncu>:<ad>` | Visit another player's home |
-| `/delhome <player>:<name>` | `/evsil <oyuncu>:<ad>` | Delete another player's home |
-| `/dyhomes import essentials` | `/dyhomes aktar essentials` | Copy homes, warps and spawn from EssentialsX |
-| `/dyhomes import huskhomes` | `/dyhomes aktar huskhomes` | Copy homes and warps from HuskHomes (SQLite) |
-| `/dyhomes reload` | `/dyhomes yenile` | Validate and reload settings and messages |
+| Command | Purpose |
+|---|---|
+| `/home [name]` | Teleport to a home; without a name, to `home` or your only home |
+| `/home <name> force` | Go even if the destination looks unsafe |
+| `/homes` | List your homes; names are clickable and show where each home is |
+| `/sethome [name]` | Set a home where you stand, or move an existing one |
+| `/delhome <name> [confirm]` | Delete a home; `confirm` is needed with `homes.delete-confirm` |
+| `/renamehome <old> <new>` | Rename a home |
+| `/homedesc <home> [text]` | Describe a home, shown in `/homes`; without text, remove it |
+| `/homeinvite <player> <home>` | Share a home with one player |
+| `/homeuninvite <player> <home>` | Stop sharing a home with a player |
+| `/home <owner>:<home>` | Use a home shared with you |
+| `/warp [name]` | Teleport to a warp; without a name, list the warps |
+| `/warps [category]` | List the warps, or one category |
+| `/spawn` | Teleport to the spawn (of your world, with `spawn.per-world`) |
+| `/back` | Return to where you last teleported from or died |
+| `/tpa <player>` | Ask to teleport to a player |
+| `/tpahere <player>` | Ask a player to come to you |
+| `/tpaccept [player]`, `/tpdeny [player]` | Answer a request |
+| `/tpacancel`, `/tpatoggle` | Withdraw your request, or turn incoming requests off or on |
+| `/tpauto` | Accept incoming requests automatically, or answer them yourself again |
+| `/publichome <name>` | Open one of your homes to everyone, or close it again |
+| `/phome <player:home>` | Visit a public home |
+| `/phomes [player]` | List public homes; names are clickable |
+| `/dyhomes help [page]` | Show the commands, ten per page |
+| `/dyhomes language <auto/en/tr/de/es/ru>` | Save your language |
+| `/setwarp <name> [category]` | Create or move a warp, optionally in a category |
+| `/delwarp <name>` | Delete a warp |
+| `/setspawn` | Set the spawn (of this world, with `spawn.per-world`) where you stand |
+| `/spawn <world>` | Teleport to another world's spawn |
+| `/tpaall` | Ask every online player to come to you |
+| `/homes <player>` | List another player's homes |
+| `/home <player>:<name>` | Visit another player's home |
+| `/delhome <player>:<name>` | Delete another player's home |
+| `/dyhomes import essentials` | Copy homes, warps and spawn from EssentialsX |
+| `/dyhomes import huskhomes` | Copy homes and warps from HuskHomes (SQLite) |
+| `/dyhomes reload` | Validate and reload settings and messages |
 
 `/dyh` is short for `/dyhomes`, `/h` for `/home`. Home and warp names use letters of any alphabet, digits, `_` and `-`, up to 32 characters, and ignore case. With EssentialsX installed, plain `/home`, `/homes` and the other commands still reach DyHomes; `/dyhomes:home` always does.
 
@@ -103,6 +122,7 @@ Java 17 bytecode; use the Java runtime your server needs. Release listing: Minec
 | `dyhomes.spawn.world` | op | `/spawn <world>` |
 | `dyhomes.back` | true | `/back` |
 | `dyhomes.tpa`, `dyhomes.tpahere`, `dyhomes.tpatoggle` | true | Teleport requests |
+| `dyhomes.tpauto` | true | `/tpauto` |
 | `dyhomes.tpaall` | op | `/tpaall` |
 | `dyhomes.publichome` | true | `/publichome` for your own homes |
 | `dyhomes.phome` | true | `/phome`, `/phomes` |
@@ -116,11 +136,13 @@ Java 17 bytecode; use the Java runtime your server needs. Release listing: Minec
 | `dyhomes.cooldown.<seconds>` | not set | Cooldown; the lowest wins |
 | `dyhomes.bypass.cooldown`, `.warmup`, `.economy` | op | Skip cooldown (also `tpa.request-cooldown`), warmup or prices |
 | `dyhomes.bypass.claims` | op | Set and use homes in any DyClaim claim |
-| `dyhomes.bypass.worlds` | op | Set homes in `homes.disabled-worlds` |
+| `dyhomes.bypass.worlds` | op | Set homes in `homes.disabled-worlds` and teleport out of `teleport.blocked-worlds` |
+| `dyhomes.bypass.combat` | op | Teleport during a fight (`combat.block-seconds`) |
+| `dyhomes.bypass.spawn-on-join` | false | Stay where you logged out with `spawn.on-join` |
 
 ## Teleports
 
-Every home, warp and spawn teleport follows the same steps: cooldown, price check, DyClaim access (homes), destination safety, the cancellable `DyHomesTeleportEvent`, then a warmup of `warmup.seconds` (3 by default). Moving, taking damage or being teleported by something else cancels the warmup. The price is taken right before the teleport and refunded if it fails; the cooldown only starts after a successful teleport. Cooldowns and prices are set per kind: `cooldown.home`, `cooldown.warp`, `cooldown.spawn`, `cooldown.back` and `economy.prices.home`, `.warp`, `.spawn`, `.back`, `.sethome`. Visiting a public home counts as a home teleport.
+Every home, warp and spawn teleport follows the same steps: blocked worlds (`teleport.blocked-worlds`), combat (`combat.block-seconds`), cooldown, price check, DyClaim access (homes), destination safety, the cancellable `DyHomesTeleportEvent`, then a warmup of `warmup.seconds` (3 by default). The seconds left are shown in the action bar (`feedback.warmup-action-bar`) or as a title (`feedback.warmup-title`), with particles while waiting and on arrival (`feedback.particles`). Moving, taking damage or being teleported by something else cancels the warmup. The price is taken right before the teleport and refunded if it fails; the cooldown only starts after a successful teleport. Cooldowns and prices are set per kind: `cooldown.home`, `cooldown.warp`, `cooldown.spawn`, `cooldown.back` and `economy.prices.home`, `.warp`, `.spawn`, `.back`, `.sethome`. Visiting a public home counts as a home teleport.
 
 `/back` remembers the last place a player teleported from and where they died (`back.on-teleport`, `back.on-death`), skipping moves under four blocks and worlds in `back.disabled-worlds`. Positions are kept until the player leaves.
 
@@ -139,7 +161,7 @@ warps:
 
 Run `/dyhomes reload` after editing the file.
 
-Spawn: `/setspawn` stores the spawn and, with `spawn.set-world-spawn`, also moves the vanilla world spawn. New players go to it (`spawn.on-first-join`), and players without a bed or respawn anchor respawn there (`spawn.on-respawn`). Without `/setspawn`, `/spawn` uses the main world's spawn. With `spawn.per-world: true`, `/setspawn` sets the spawn of the world you stand in, and `/spawn` and respawning lead to the spawn of the player's world; worlds without one use the server spawn, which is the first spawn set.
+Spawn: `/setspawn` stores the spawn and, with `spawn.set-world-spawn`, also moves the vanilla world spawn. New players go to it (`spawn.on-first-join`), and players without a bed or respawn anchor respawn there (`spawn.on-respawn`). With `spawn.on-join` every player goes to the spawn on each join, and with `spawn.respawn-at-home` players without a bed respawn at their home named `home` (or their only home) when their DyClaim access there allows it. Without `/setspawn`, `/spawn` uses the main world's spawn. With `spawn.per-world: true`, `/setspawn` sets the spawn of the world you stand in, and `/spawn` and respawning lead to the spawn of the player's world; worlds without one use the server spawn, which is the first spawn set.
 
 ## Placeholders
 
@@ -151,7 +173,7 @@ With PlaceholderAPI: `%dyhomes_count%`, `%dyhomes_limit%`, `%dyhomes_remaining%`
 
 ## Data and upgrades
 
-Homes are stored in `plugins/DyHomes/homes/<uuid>.yml`, one small file per player, read while the player logs in; warps in `warps.yml`, the spawn in `spawn.yml` and language choices in `players.yml`. `public-homes.yml` and `shared-homes.yml` list public and shared homes and are rebuilt from the homes files when missing. Every file is written atomically; `players.yml` and the two lists are written in the background. A file that cannot be read is never overwritten: its homes stay read-only and the console says which file to fix. Homes remember their world by UID and name, so a renamed world keeps its homes.
+Homes are stored in `plugins/DyHomes/homes/<uuid>.yml`, one small file per player, read while the player logs in; warps in `warps.yml`, the spawn in `spawn.yml` and language choices in `players.yml`. `public-homes.yml` and `shared-homes.yml` list public and shared homes and are rebuilt from the homes files when missing. Every file is written atomically and in the background; quick changes in a row become one write, and everything still waiting is written when the server stops. A file that cannot be read is never overwritten: its homes stay read-only and the console says which file to fix. Homes remember their world by UID and name, so a renamed world keeps its homes.
 
 Missing settings and message keys are added on start and reload without touching your edits. An invalid setting rejects the reload and keeps the running settings. DyHomes checks Modrinth every six hours for a newer release and tells administrators; `updates.check: false` turns this off. Anonymous [bStats](https://bstats.org/plugin/bukkit/DyHomes/34939) statistics can be turned off with `metrics.enabled: false`.
 
@@ -161,7 +183,7 @@ Missing settings and message keys are added on start and reload without touching
 gradle clean build
 ```
 
-Gradle 9.1 with Java 21 or 25. The JAR is `build/libs/DyHomes-1.2.0.jar`. Tests use JUnit and Mockito and are not part of the JAR.
+Gradle 9.1 with Java 21 or 25. The JAR is `build/libs/DyHomes-1.3.0.jar`. Tests use JUnit and Mockito and are not part of the JAR.
 
 ## License
 
@@ -169,7 +191,7 @@ DyHomes Source-Available License 1.0, the same terms as DyClaim, DyRTP and DyDis
 
 ## Get started
 
-1. Put `DyHomes-1.2.0.jar` in `plugins/` and start the server.
+1. Put `DyHomes-1.3.0.jar` in `plugins/` and start the server.
 2. Stand where players should arrive and run `/setspawn`; create warps with `/setwarp <name>`.
 3. Coming from EssentialsX or HuskHomes? Run `/dyhomes import essentials` or `/dyhomes import huskhomes` once.
 4. Adjust `config.yml` (limits, warmup, cooldowns, prices) and run `/dyhomes reload`.

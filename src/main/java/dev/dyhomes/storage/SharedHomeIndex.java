@@ -41,6 +41,8 @@ public class SharedHomeIndex {
     private final DeferredWriter writer;
     /** Invitations per guest. */
     private final Map<UUID, List<Entry>> byGuest = new HashMap<>();
+    /** Invited players' names per home ("owner:home"), so /homes hover text needs no search through every invitation. */
+    private final Map<String, List<Entry>> byHome = new HashMap<>();
     private boolean loaded;
 
     public SharedHomeIndex(File dataFolder, Logger logger) {
@@ -58,6 +60,7 @@ public class SharedHomeIndex {
     public synchronized void reload() {
         writer.flush();
         byGuest.clear();
+        byHome.clear();
         loaded = file.exists();
         try {
             ConfigurationSection section = YamlFiles.load(file).getConfigurationSection("shared");
@@ -91,9 +94,10 @@ public class SharedHomeIndex {
 
     /** Names of the players a home is shared with, sorted. */
     public synchronized List<String> guestNames(UUID owner, String home) {
-        String key = owner + ":" + Names.key(home);
-        List<String> names = new ArrayList<>();
-        for (List<Entry> list : byGuest.values()) for (Entry entry : list) if (entry.homeKey().equals(key)) names.add(entry.guestName());
+        List<Entry> invited = byHome.get(owner + ":" + Names.key(home));
+        if (invited == null) return List.of();
+        List<String> names = new ArrayList<>(invited.size());
+        for (Entry entry : invited) names.add(entry.guestName());
         names.sort(String.CASE_INSENSITIVE_ORDER);
         return names;
     }
@@ -120,21 +124,28 @@ public class SharedHomeIndex {
     /** Replaces the whole index, used when it is rebuilt from the homes files. */
     public synchronized void replace(List<Entry> rebuilt) {
         byGuest.clear();
+        byHome.clear();
         for (Entry entry : rebuilt) add(entry);
         save();
     }
 
+    /** Removes every invitation to one home; only the invited players' lists are touched. */
     private boolean removeHome(String homeKey) {
-        boolean changed = false;
-        for (var iterator = byGuest.values().iterator(); iterator.hasNext(); ) {
-            List<Entry> list = iterator.next();
-            changed |= list.removeIf(entry -> entry.homeKey().equals(homeKey));
-            if (list.isEmpty()) iterator.remove();
+        List<Entry> invited = byHome.remove(homeKey);
+        if (invited == null) return false;
+        for (Entry entry : invited) {
+            List<Entry> list = byGuest.get(entry.guest());
+            if (list == null) continue;
+            list.removeIf(existing -> existing.homeKey().equals(homeKey));
+            if (list.isEmpty()) byGuest.remove(entry.guest());
         }
-        return changed;
+        return true;
     }
 
     private void add(Entry entry) {
+        List<Entry> home = byHome.computeIfAbsent(entry.homeKey(), key -> new ArrayList<>());
+        home.removeIf(existing -> existing.guest().equals(entry.guest()));
+        home.add(entry);
         List<Entry> list = byGuest.computeIfAbsent(entry.guest(), key -> new ArrayList<>());
         list.removeIf(existing -> existing.homeKey().equals(entry.homeKey()));
         list.add(entry);

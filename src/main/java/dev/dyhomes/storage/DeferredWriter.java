@@ -11,7 +11,8 @@ import java.util.logging.Logger;
 /**
  * Writes a small YAML file off the server thread. The caller serialises the data (cheap, in memory) and hands the
  * text over; quick changes in a row are merged into one write of the newest text, and an older text is never written
- * after a newer one. {@link #flush()} writes what is still waiting, for example when the plugin stops.
+ * after a newer one. A null text deletes the file. {@link #flush()} writes what is still waiting and waits for a
+ * write in progress, for example before the file is read again or when the plugin stops.
  */
 public final class DeferredWriter {
     private record Snapshot(long sequence, String content) {
@@ -31,6 +32,7 @@ public final class DeferredWriter {
         this.executor = executor == null ? Runnable::run : executor;
     }
 
+    /** Queues the newest text of the file; null deletes it. */
     public void submit(String content) {
         pending.set(new Snapshot(sequence.incrementAndGet(), content));
         schedule();
@@ -56,16 +58,22 @@ public final class DeferredWriter {
         }
     }
 
-    /** Writes the newest waiting text now, on the calling thread. */
+    /**
+     * Writes the newest waiting text now, on the calling thread. A write already running on another thread is
+     * finished first, so the file on disk is up to date when this returns.
+     */
     public void flush() {
         Snapshot snapshot = pending.getAndSet(null);
-        if (snapshot != null) write(snapshot);
+        synchronized (this) {
+            if (snapshot != null) write(snapshot);
+        }
     }
 
     private synchronized void write(Snapshot snapshot) {
         if (snapshot.sequence() <= written) return;
         try {
-            YamlFiles.write(snapshot.content(), file);
+            if (snapshot.content() == null) java.nio.file.Files.deleteIfExists(file.toPath());
+            else YamlFiles.write(snapshot.content(), file);
             written = snapshot.sequence();
         } catch (IOException exception) {
             logger.warning("Could not save " + file.getName() + ": " + exception.getMessage());

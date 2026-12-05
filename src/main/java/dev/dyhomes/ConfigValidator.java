@@ -26,10 +26,15 @@ final class ConfigValidator {
         bounded(config, "tpa.request-cooldown", 0, 86400);
         bounded(config, "homes.descriptions.max-length", 1, 256);
         bounded(config, "home-sharing.max-per-home", 1, 1000);
-        for (String path : Set.of("homes.rename", "warps.categories", "warps.custom-settings", "tpa.all"))
+        bounded(config, "combat.block-seconds", 0, 3600);
+        for (String path : Set.of("homes.rename", "warps.categories", "warps.custom-settings", "tpa.all", "tpa.auto-accept",
+                "homes.delete-confirm", "combat.players-only", "feedback.warmup-action-bar", "feedback.warmup-title"))
             if (config.contains(path) && !(config.get(path) instanceof Boolean)) invalid(path, "expected true or false");
+        for (String path : Set.of("feedback.particles.warmup", "feedback.particles.arrival", "feedback.sounds.countdown"))
+            if (config.contains(path) && !(config.get(path) instanceof String)) invalid(path, "expected a name, or '' for none");
         stringList(config, "homes.disabled-worlds");
         stringList(config, "back.disabled-worlds");
+        stringList(config, "teleport.blocked-worlds");
         for (String path : Set.of("dyclaim.set-right", "dyclaim.use-right")) {
             if (config.contains(path) && !Set.of("build", "containers", "doors", "trapdoors", "redstone", "entities", "teleport")
                     .contains(config.getString(path, ""))) invalid(path, "expected a DyClaim right such as build or teleport");

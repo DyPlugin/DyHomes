@@ -8,7 +8,9 @@ import dev.dyhomes.teleport.TeleportService;
 import dev.dyhomes.teleport.TpaService;
 import net.md_5.bungee.api.chat.BaseComponent;
 import net.md_5.bungee.api.chat.ClickEvent;
+import net.md_5.bungee.api.chat.HoverEvent;
 import net.md_5.bungee.api.chat.TextComponent;
+import net.md_5.bungee.api.chat.hover.content.Text;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.command.Command;
@@ -26,7 +28,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * /tpa, /tpahere, /tpaall, /tpaccept, /tpdeny, /tpacancel and /tpatoggle. The player who moves goes through the usual teleport
+ * /tpa, /tpahere, /tpaall, /tpaccept, /tpdeny, /tpacancel, /tpatoggle and /tpauto. The player who moves goes through the usual teleport
  * flow (cooldown, price, safety check, warmup, /back). With tpa.enabled: auto and EssentialsX installed, the commands
  * are passed on to EssentialsX so its /tpa keeps working.
  */
@@ -79,6 +81,7 @@ public class TpaCommands implements CommandExecutor, TabCompleter, Listener {
             case "tpdeny" -> answer(player, args, false);
             case "tpacancel" -> cancel(player);
             case "tpatoggle" -> toggle(player);
+            case "tpauto" -> toggleAuto(player);
             default -> messages.send(sender, "general.unknown-command");
         }
         return true;
@@ -119,11 +122,27 @@ public class TpaCommands implements CommandExecutor, TabCompleter, Listener {
             case TARGET_DISABLED -> messages.send(player, "tpa.target-disabled", values);
             case SENT, REPLACED -> {
                 messages.send(player, direction == TpaService.Direction.TO ? "tpa.sent" : "tpa.sent-here", values);
+                if (autoAccept(target, player)) return;
                 Map<String, String> incoming = Map.of("{player}", player.getName(), "{seconds}", String.valueOf(lifetime / 1000L));
                 messages.send(target, direction == TpaService.Direction.TO ? "tpa.received" : "tpa.received-here", incoming);
                 buttons(target, player.getName());
             }
         }
+    }
+
+    /**
+     * /tpauto: when the target turned it on (tpa.auto-accept, dyhomes.tpauto), the request from {@code sender} is
+     * accepted at once. True when it was.
+     */
+    private boolean autoAccept(Player target, Player sender) {
+        if (!plugin.getConfig().getBoolean("tpa.auto-accept", true) || !target.hasPermission("dyhomes.tpauto")
+                || !playerData.tpaAuto(target.getUniqueId())) return false;
+        TpaService.Request request = tpa.take(target.getUniqueId(), sender.getName(), System.currentTimeMillis());
+        if (request == null) return false;
+        messages.send(target, "tpa.auto-accepted", Map.of("{player}", sender.getName()));
+        messages.send(sender, "tpa.accepted", Map.of("{player}", target.getName()));
+        start(request, sender, target);
+        return true;
     }
 
     /** True (and tells the player) while tpa.request-cooldown keeps them from sending another request. */
@@ -164,27 +183,32 @@ public class TpaCommands implements CommandExecutor, TabCompleter, Listener {
         Map<String, String> incoming = Map.of("{player}", player.getName(), "{seconds}", String.valueOf(lifetime / 1000L));
         for (java.util.UUID id : asked) {
             Player target = online.get(id);
+            if (autoAccept(target, player)) continue;
             messages.send(target, "tpa.received-here", incoming);
             buttons(target, player.getName());
         }
     }
 
-    /** Clickable accept and deny under an incoming request; plain text where chat components are missing. */
+    /** Clickable accept and deny under an incoming request, with a hover hint; plain text where chat components are missing. */
     private void buttons(Player target, String senderName) {
         List<BaseComponent> parts = new ArrayList<>();
-        for (BaseComponent part : TextComponent.fromLegacyText(messages.get(target, "tpa.accept-button"))) {
-            part.setClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/dyhomes:tpaccept " + senderName));
-            parts.add(part);
-        }
+        Map<String, String> values = Map.of("{player}", senderName);
+        button(parts, messages.get(target, "tpa.accept-button"), messages.get(target, "tpa.accept-hover", values), "/dyhomes:tpaccept " + senderName);
         parts.add(new TextComponent(" "));
-        for (BaseComponent part : TextComponent.fromLegacyText(messages.get(target, "tpa.deny-button"))) {
-            part.setClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/dyhomes:tpdeny " + senderName));
-            parts.add(part);
-        }
+        button(parts, messages.get(target, "tpa.deny-button"), messages.get(target, "tpa.deny-hover", values), "/dyhomes:tpdeny " + senderName);
         try {
             target.spigot().sendMessage(parts.toArray(new BaseComponent[0]));
         } catch (UnsupportedOperationException | LinkageError noChatComponents) {
             messages.send(target, "tpa.answer-hint", Map.of("{player}", senderName));
+        }
+    }
+
+    private static void button(List<BaseComponent> parts, String label, String hover, String command) {
+        Text hoverText = new Text(hover);
+        for (BaseComponent part : TextComponent.fromLegacyText(label)) {
+            part.setClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, command));
+            part.setHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, hoverText));
+            parts.add(part);
         }
     }
 
@@ -210,6 +234,11 @@ public class TpaCommands implements CommandExecutor, TabCompleter, Listener {
         }
         messages.send(player, "tpa.accepted-you", Map.of("{player}", sender.getName()));
         messages.send(sender, "tpa.accepted", Map.of("{player}", player.getName()));
+        start(request, sender, player);
+    }
+
+    /** Starts the teleport of an accepted request: {@code sender} sent it, {@code player} accepted it. */
+    private void start(TpaService.Request request, Player sender, Player player) {
         Player mover = request.direction() == TpaService.Direction.TO ? sender : player;
         Player anchor = mover == sender ? player : sender;
         // Read the destination on the anchor's own thread (Folia), then start the teleport on the mover's.
@@ -243,6 +272,21 @@ public class TpaCommands implements CommandExecutor, TabCompleter, Listener {
         messages.send(player, accepting ? "tpa.toggled-on" : "tpa.toggled-off");
     }
 
+    /** /tpauto: accept incoming requests at once, or ask again (tpa.auto-accept, dyhomes.tpauto). */
+    private void toggleAuto(Player player) {
+        if (!player.hasPermission("dyhomes.tpauto")) {
+            messages.send(player, "general.no-permission");
+            return;
+        }
+        if (!plugin.getConfig().getBoolean("tpa.auto-accept", true)) {
+            messages.send(player, "tpa.auto-disabled");
+            return;
+        }
+        boolean auto = !playerData.tpaAuto(player.getUniqueId());
+        playerData.setTpaAuto(player.getUniqueId(), auto);
+        messages.send(player, auto ? "tpa.auto-on" : "tpa.auto-off");
+    }
+
     @EventHandler
     public void onJoin(PlayerJoinEvent event) {
         tpa.setAccepting(event.getPlayer().getUniqueId(), playerData.tpaAccepting(event.getPlayer().getUniqueId()));
@@ -251,6 +295,7 @@ public class TpaCommands implements CommandExecutor, TabCompleter, Listener {
     @EventHandler
     public void onQuit(PlayerQuitEvent event) {
         tpa.forget(event.getPlayer().getUniqueId());
+        playerData.forget(event.getPlayer().getUniqueId());
     }
 
     @Override

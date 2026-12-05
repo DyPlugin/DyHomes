@@ -42,9 +42,11 @@ class BackServiceTest {
         back.teleported(player, new Location(world, 0, 64, 0), new Location(world, 500, 64, 0));
         assertNull(back.last(id), "the spawn teleport after joining is not remembered");
         config.set("back.disabled-worlds", List.of("EVENTS"));
+        back.reload();
         back.teleported(player, new Location(events, 0, 64, 0), new Location(world, 500, 64, 0));
         assertNull(back.last(id));
         config.set("back.on-death", false);
+        back.reload();
         back.died(player, new Location(world, 9, 64, 9));
         assertNull(back.last(id));
         back.teleported(player, new Location(world, 1, 64, 1), new Location(world, 500, 64, 0));

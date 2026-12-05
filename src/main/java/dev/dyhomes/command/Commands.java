@@ -41,6 +41,36 @@ final class Commands {
         return result;
     }
 
+    /** "world » x, y, z" for hover text, from list.hover-location. */
+    static String location(CommandSender sender, MessageService messages, dev.dyhomes.model.SavedLocation location) {
+        return messages.get(sender, "list.hover-location", Map.of("{world}", location.world(), "{x}", String.valueOf(location.blockX()),
+                "{y}", String.valueOf(location.blockY()), "{z}", String.valueOf(location.blockZ())));
+    }
+
+    /**
+     * A clickable button that runs {@code command}, with a hover hint. The console, and servers without chat
+     * components, get the {@code hintKey} message with the command to type instead.
+     */
+    static void button(CommandSender sender, MessageService messages, String labelKey, String hoverKey, String command, String hintKey) {
+        Map<String, String> values = Map.of("{command}", command);
+        if (sender instanceof Player player) {
+            List<BaseComponent> parts = new ArrayList<>();
+            Text hover = new Text(messages.get(sender, hoverKey, values));
+            for (BaseComponent part : TextComponent.fromLegacyText(messages.get(sender, labelKey, values))) {
+                part.setClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, command));
+                part.setHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, hover));
+                parts.add(part);
+            }
+            try {
+                player.spigot().sendMessage(parts.toArray(new BaseComponent[0]));
+                return;
+            } catch (UnsupportedOperationException | LinkageError noChatComponents) {
+                // Plain hint below.
+            }
+        }
+        messages.send(sender, hintKey, values);
+    }
+
     private static final boolean CACHED_PROFILES = hasCachedProfiles();
 
     /**

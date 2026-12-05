@@ -33,7 +33,7 @@ class MessageUpgradeTest {
     }
 
     @Test void untouchedTextsOfEveryOlderReleaseUpgrade() {
-        assertEquals(java.util.List.of("1.0.0-BETA", "1.0.0", "1.1.0"), DyHomes.LEGACY_VERSIONS);
+        assertEquals(java.util.List.of("1.0.0-BETA", "1.0.0", "1.1.0", "1.2.0"), DyHomes.LEGACY_VERSIONS);
         for (Language language : Language.values()) {
             YamlConfiguration current = resource(language.fileName());
             for (String version : DyHomes.LEGACY_VERSIONS) {

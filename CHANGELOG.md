@@ -1,37 +1,37 @@
-# DyHomes 1.2.0
+# DyHomes 1.3.0
 
-This release adds shared homes, home names and descriptions you can change, warp categories, per-world spawns and more control over teleport requests, and makes DyHomes lighter on busy servers. Homes, warps, settings and translations from 1.1.0 are kept, and every new feature can be switched off in `config.yml`.
+This release adds `/tpauto`, combat blocking, worlds players cannot teleport out of, respawning at home, the spawn on every join and a delete confirmation, gives teleports a countdown with particles, makes home and warp lists and the help nicer to use, fixes several bugs and keeps every data write off the server thread. Homes, warps, settings and translations from 1.2.0 are kept, and every new feature can be switched off in `config.yml`.
 
 ## Added
 
-- **Share a home with one player.**
-  - `/homeinvite <player> <home>` shares one of your homes; the invited player uses it with `/home <owner>:<home>` and sees it under their own homes in `/homes`. `/homeuninvite <player> <home>` takes it back.
-  - The owner's DyClaim access still decides: a shared home inside a claim the owner lost stays closed. Invited players cannot change or delete the home.
-  - Hovering over a home in `/homes` shows who it is shared with.
-  - Settings: `home-sharing.enabled` (true) and `home-sharing.max-per-home` (10). Permission: `dyhomes.homeinvite`, given to everyone by default.
-- **Rename a home.** `/renamehome <old> <new>`. Public and shared homes stay public and shared under the new name. Setting: `homes.rename` (true).
-- **Home descriptions.** `/homedesc <home> [text]` adds a line shown when hovering over the home in `/homes`; without text it is removed. Colour codes are removed. Settings: `homes.descriptions.enabled` (true) and `homes.descriptions.max-length` (64).
-- **Warp categories, prices and permissions.**
-  - `/setwarp <name> <category>` puts a warp in a category. `/warps` then shows the categories as clickable names next to the warps without one, and `/warps <category>` lists one category. Moving a warp keeps its category. Setting: `warps.categories` (true).
-  - A warp in `warps.yml` can have its own `price`, which replaces `economy.prices.warp`, and its own `permission` node. Players only see the warps they may use. Setting: `warps.custom-settings` (true).
-- **Spawn per world.** With `spawn.per-world: true` each world has its own spawn: `/setspawn` sets the spawn of the world you stand in, and `/spawn` and respawning lead to the spawn of the player's world. Worlds without one use the server spawn. Off by default.
-- **`/spawn <world>`** takes administrators to another world's spawn. Permission: `dyhomes.spawn.world` (operators).
-- **Teleport request improvements.**
-  - `/tpaall` asks every online player to come to you; players who turned requests off are skipped and `/tpacancel` withdraws them all. Setting: `tpa.all` (true). Permission: `dyhomes.tpaall` (operators).
-  - `tpa.request-cooldown` sets the seconds a player waits between sending requests (0, no wait). `dyhomes.bypass.cooldown` skips it.
+- **`/tpauto`** accepts every incoming teleport request at once; run it again to answer requests yourself. Off for each player until they turn it on, and saved across restarts. Setting: `tpa.auto-accept` (true) allows the command. Permission: `dyhomes.tpauto`, given to everyone by default.
+- **Combat blocking.** `combat.block-seconds` (0, off) stops a player from teleporting for that many seconds after a fight; both the player who was hit and the attacker are blocked. `combat.players-only` (true) counts only damage from players and their arrows. Permission: `dyhomes.bypass.combat` (operators).
+- **Worlds you cannot teleport out of.** `teleport.blocked-worlds` (empty) lists worlds, such as an arena, where `/home`, `/warp`, `/spawn`, `/back` and `/tpa` do not work. `dyhomes.bypass.worlds` skips it.
+- **Respawn at home.** With `spawn.respawn-at-home: true`, players without a bed or respawn anchor respawn at their home named `home`, or their only home. Their DyClaim access there still applies; without a usable home they respawn as before. Off by default; works on Folia too.
+- **Spawn on every join.** With `spawn.on-join: true` players go to the spawn of their world each time they join, not only the first time. Permission: `dyhomes.bypass.spawn-on-join` (not given by default) lets a player stay where they logged out. Off by default.
+- **Delete confirmation.** With `homes.delete-confirm: true`, `/delhome <name>` asks first; the home is only deleted after a click on **[Delete]** or `/delhome <name> confirm`. Off by default.
+- **Teleport countdown.** The seconds left of a warmup are shown in the action bar (`feedback.warmup-action-bar`, true) and, if wanted, as a title (`feedback.warmup-title`, false). Particles appear around the player while waiting and where they arrive (`feedback.particles.enabled`, `warmup: portal`, `arrival: reverse_portal`). `feedback.sounds.countdown` (empty) plays a sound every second.
 
 ## Changed
 
-- **Lighter movement checks.** The move listener returns at once when nobody is waiting for a teleport, and otherwise needs one lookup instead of two. The damage listener skips non-player entities first. Their settings are read once on start and reload instead of on every event.
-- **No disk reads on the first `/home`.** A player's homes are read while they log in, off the server thread.
-- **Fewer writes on the server thread.** `players.yml`, `public-homes.yml` and the new `shared-homes.yml` are written in the background; quick changes in a row are merged into one write, and anything still waiting is written when the server stops.
-- **Faster lists.** Homes are kept sorted, so `/homes` and tab completion no longer sort on every call. The public homes list is sorted once per change instead of on every `/phomes` and keystroke.
-- **Faster player lookups.** `player:home` and other player names are found among online players and the server's profile cache first; the full list of known players is only searched as a last resort.
-- **Lighter map markers.** Each owner's homes file is read once per marker refresh, however many public homes they have.
-- **Cheaper DyClaim, economy and message checks.** DyClaim's API is looked up once instead of on every check, the economy provider is updated when one is registered or removed instead of on every price, and the language settings and prefix are cached on reload.
+- **Nicer lists.** Hovering over a home in `/homes` now also shows its world and coordinates and whether it is public; hovering over a warp shows its world, coordinates, price and category.
+- **Paged, clickable help.** `/dyhomes help [page]` shows ten commands per page with clickable previous and next buttons; clicking a command types it into the chat box. The console still gets the whole list.
+- **Clearer teleport requests.** The **[Accept]** and **[Deny]** buttons say what they do when hovered.
+- **Cleaner help texts** with the new commands; help texts that were never edited are replaced with the new wording.
+- **No disk writes on the server thread.** Homes files, `warps.yml` and `spawn.yml` are now written in the background like the other files; quick changes in a row are merged into one write, and a file is always brought up to date before it is read again. Anything still waiting is written when the server stops.
+- **No disk reads for public and shared homes.** Visiting the public or shared home of an offline player reads their homes file off the server thread.
+- **Fewer lookups on every message and teleport.** Message texts and players' languages are looked up once instead of on every message; teleport, `/back` and sound settings are read once on start and reload instead of on every teleport; cooldowns use one small table per player.
+- **Faster lists.** The warp list is sorted once per change instead of on every `/warps`, tab completion and map refresh, and the players a home is shared with are found without searching every invitation.
+- **Lighter after a reload.** Online players' homes are read again in the background, so their next `/home` needs no disk read.
+
+## Fixed
+
+- **`/back` on Folia after joining or respawning.** When DyHomes moved a player to the spawn on joining or respawning, their next teleport was not remembered for `/back`, because Folia fires no teleport event for that move.
+- **Messages during a reload on Folia.** A message sent on another thread while `/dyhomes reload` ran could fail; the message files are now replaced in one step.
+- **Message files written in one piece.** Adding new message keys on start now writes the file atomically, like every other file.
 
 ## Upgrading
 
-Stop the server, replace `DyHomes-1.1.0.jar` with `DyHomes-1.2.0.jar` and start it again. New settings and messages are added; nothing you changed is replaced. Help texts that were never edited in 1.1.0 are replaced with the new wording. `shared-homes.yml` is created on the first start.
+Stop the server, replace `DyHomes-1.2.0.jar` with `DyHomes-1.3.0.jar` and start it again. New settings and messages are added; nothing you changed is replaced. The action bar countdown and particles are on for new and upgraded servers; set `feedback.warmup-action-bar` or `feedback.particles.enabled` to `false` to turn them off.
 
-Full changelog: https://dynastyplugins.com/dyhomes/versions/1.2.0
+Full changelog: https://dynastyplugins.com/dyhomes/versions/1.3.0

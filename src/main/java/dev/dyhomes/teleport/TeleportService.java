@@ -8,18 +8,24 @@ import dev.dyhomes.lang.MessageService;
 import dev.dyhomes.rank.RankRules;
 import dev.dyhomes.scheduler.Scheduler;
 import org.bukkit.Location;
+import org.bukkit.Particle;
 import org.bukkit.command.CommandSender;
+import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.entity.Player;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * The teleport flow shared by homes, warps and spawn: cooldown, price, DyClaim access, destination safety,
- * the cancellable API event, warmup, payment and the teleport itself. A new request replaces a pending one.
+ * The teleport flow shared by homes, warps and spawn: blocked worlds, combat, cooldown, price, DyClaim access,
+ * destination safety, the cancellable API event, warmup (with an optional countdown in the action bar or title),
+ * payment and the teleport itself. A new request replaces a pending one. Settings are cached by {@link #reload()}.
  */
 public class TeleportService {
     private final DyHomes plugin;
@@ -29,7 +35,21 @@ public class TeleportService {
     private final Scheduler scheduler;
     private final RankRules ranks;
     private final Map<UUID, Pending> pending = new ConcurrentHashMap<>();
-    private final Map<String, Long> cooldowns = new ConcurrentHashMap<>();
+    /** When each kind of teleport is usable again per player, indexed by {@link TeleportKind#ordinal()}. */
+    private final Map<UUID, long[]> cooldowns = new ConcurrentHashMap<>();
+    /** When each player's combat tag ends (combat.block-seconds). */
+    private final Map<UUID, Long> combat = new ConcurrentHashMap<>();
+    private volatile Settings settings;
+
+    /** Settings read on every teleport and every countdown second, cached instead of read from config.yml each time. */
+    record Settings(int warmupSeconds, boolean safety, int maxFall, boolean sounds, Map<String, String> soundNames, float volume,
+                    float pitch, boolean actionBar, boolean title, boolean particles, Particle warmupParticle, Particle arrivalParticle,
+                    int combatSeconds, Set<String> blockedWorlds, int[] cooldowns) {
+        /** True when the warmup shows something every second, so it runs as a one-second countdown. */
+        boolean countdown() {
+            return actionBar || title || warmupParticle != null || sounds && !soundNames.getOrDefault("countdown", "").isEmpty();
+        }
+    }
 
     public TeleportService(DyHomes plugin, MessageService messages, EconomyService economy, ClaimAccess claims,
                            Scheduler scheduler, RankRules ranks) {
@@ -39,6 +59,51 @@ public class TeleportService {
         this.claims = claims;
         this.scheduler = scheduler;
         this.ranks = ranks;
+        reload();
+    }
+
+    /** Reads the teleport settings again; called on start and on /dyhomes reload. */
+    public void reload() {
+        FileConfiguration config = plugin.getConfig();
+        Map<String, String> sounds = new HashMap<>();
+        for (String event : new String[]{"warmup", "countdown", "success", "failed", "cancel"}) {
+            String name = config.getString("feedback.sounds." + event, "");
+            sounds.put(event, name == null ? "" : name.trim().toLowerCase(Locale.ROOT));
+        }
+        boolean particles = config.getBoolean("feedback.particles.enabled", false);
+        Set<String> blocked = new HashSet<>();
+        for (String world : config.getStringList("teleport.blocked-worlds")) blocked.add(world.toLowerCase(Locale.ROOT));
+        int[] cooldownSeconds = new int[TeleportKind.values().length];
+        for (TeleportKind kind : TeleportKind.values()) cooldownSeconds[kind.ordinal()] = Math.max(0, config.getInt("cooldown." + kind.key(), 0));
+        settings = new Settings(Math.max(0, config.getInt("warmup.seconds", 3)), config.getBoolean("safety.enabled", true),
+                Math.max(0, config.getInt("safety.max-fall", 3)), config.getBoolean("feedback.sounds.enabled", true), Map.copyOf(sounds),
+                (float) config.getDouble("feedback.sounds.volume", 1.0), (float) config.getDouble("feedback.sounds.pitch", 1.0),
+                config.getBoolean("feedback.warmup-action-bar", false), config.getBoolean("feedback.warmup-title", false), particles,
+                particles ? configuredParticle(config, "feedback.particles.warmup") : null,
+                particles ? configuredParticle(config, "feedback.particles.arrival") : null,
+                Math.max(0, config.getInt("combat.block-seconds", 0)), Set.copyOf(blocked), cooldownSeconds);
+    }
+
+    private Particle configuredParticle(FileConfiguration config, String path) {
+        String name = config.getString(path, "");
+        Particle particle = particle(name);
+        if (particle == null && name != null && !name.isBlank())
+            plugin.getLogger().warning(path + ": no particle named '" + name + "' on this server; none is shown.");
+        return particle;
+    }
+
+    /** A particle by name (portal, reverse_portal...), or null for none or an unknown name. */
+    static Particle particle(String name) {
+        if (name == null || name.isBlank()) return null;
+        try {
+            return Particle.valueOf(name.trim().toUpperCase(Locale.ROOT));
+        } catch (RuntimeException | LinkageError unknown) {
+            return null;
+        }
+    }
+
+    Settings settings() {
+        return settings;
     }
 
     /**
@@ -65,9 +130,22 @@ public class TeleportService {
     public void request(Player player, TeleportKind kind, String name, Location destination, String forceCommand, boolean force,
                         UUID claimOwner, Double price) {
         cancelSilently(player);
+        Settings settings = this.settings;
         Map<String, String> values = values(name);
         if (destination == null || destination.getWorld() == null) {
             messages.send(player, "teleport.world-missing", values);
+            return;
+        }
+        if (!settings.blockedWorlds().isEmpty() && player.getWorld() != null
+                && settings.blockedWorlds().contains(player.getWorld().getName().toLowerCase(Locale.ROOT))
+                && !player.hasPermission("dyhomes.bypass.worlds")) {
+            messages.send(player, "teleport.world-blocked", values);
+            return;
+        }
+        long fighting = combatRemaining(player);
+        if (fighting > 0) {
+            values.put("{time}", formatTime(player, fighting));
+            messages.send(player, "teleport.combat", values);
             return;
         }
         long remaining = cooldownRemaining(player, kind);
@@ -96,11 +174,11 @@ public class TeleportService {
         }
         Pending request = new Pending(kind, name, destination.clone(), cost);
         pending.put(player.getUniqueId(), request);
-        if (force || !plugin.getConfig().getBoolean("safety.enabled", true)) {
+        if (force || !settings.safety()) {
             begin(player, request);
             return;
         }
-        int maxFall = Math.max(0, plugin.getConfig().getInt("safety.max-fall", 3));
+        int maxFall = settings.maxFall();
         scheduler.loadChunk(destination)
                 .thenCompose(loaded -> scheduler.supplyAt(destination, () -> SafetyCheck.check(destination, maxFall)))
                 .whenComplete((result, failure) -> scheduler.run(player, () -> {
@@ -124,9 +202,9 @@ public class TeleportService {
                 }));
     }
 
-    /** Teleports without warmup, cooldown, price or checks; used for first-join spawn. */
-    public void teleportNow(Player player, Location destination) {
-        scheduler.teleport(player, destination);
+    /** Teleports without warmup, cooldown, price or checks; used for the spawn on joining and respawning. */
+    public CompletableFuture<Boolean> teleportNow(Player player, Location destination) {
+        return scheduler.teleport(player, destination);
     }
 
     private void begin(Player player, Pending request) {
@@ -140,8 +218,8 @@ public class TeleportService {
             pending.remove(player.getUniqueId(), request);
             return;
         }
-        int seconds = player.hasPermission("dyhomes.bypass.warmup") ? 0
-                : Math.max(0, plugin.getConfig().getInt("warmup.seconds", 3));
+        Settings settings = this.settings;
+        int seconds = settings.warmupSeconds() == 0 || player.hasPermission("dyhomes.bypass.warmup") ? 0 : settings.warmupSeconds();
         if (seconds == 0) {
             execute(player, request);
             return;
@@ -151,14 +229,74 @@ public class TeleportService {
         values.put("{seconds}", String.valueOf(seconds));
         messages.send(player, "teleport.warmup", values);
         sound(player, "warmup");
+        if (settings.countdown()) {
+            countdown(player, request, seconds, true);
+            return;
+        }
         request.task = scheduler.runLater(player, () -> {
             if (pending.get(player.getUniqueId()) == request) execute(player, request);
         }, seconds * 20L);
     }
 
+    /** One second of the warmup: shows the seconds left, then waits a second on the player's own thread. */
+    private void countdown(Player player, Pending request, int remaining, boolean first) {
+        Settings settings = this.settings;
+        Map<String, String> values = values(request.name);
+        values.put("{seconds}", String.valueOf(remaining));
+        if (settings.actionBar()) actionBar(player, messages.get(player, "teleport.warmup-action-bar", values));
+        if (settings.title()) {
+            try {
+                player.sendTitle(messages.get(player, "teleport.warmup-title", values), messages.get(player, "teleport.warmup-subtitle", values),
+                        first ? 5 : 0, 25, 5);
+            } catch (RuntimeException | LinkageError ignored) {
+                // Titles are decoration only.
+            }
+        }
+        if (!first) sound(player, "countdown");
+        particles(player, settings.warmupParticle(), 12);
+        request.task = scheduler.runLater(player, () -> {
+            if (pending.get(player.getUniqueId()) != request) return;
+            if (remaining <= 1) execute(player, request);
+            else countdown(player, request, remaining - 1, false);
+        }, 20L);
+    }
+
+    /** Clears the countdown in the action bar and title after the warmup ends. */
+    private void clearCountdown(Player player) {
+        Settings settings = this.settings;
+        if (settings.actionBar()) actionBar(player, "");
+        if (settings.title()) {
+            try {
+                player.resetTitle();
+            } catch (RuntimeException | LinkageError ignored) {
+                // Titles are decoration only.
+            }
+        }
+    }
+
+    private static void actionBar(Player player, String text) {
+        try {
+            player.spigot().sendMessage(net.md_5.bungee.api.ChatMessageType.ACTION_BAR,
+                    net.md_5.bungee.api.chat.TextComponent.fromLegacyText(text));
+        } catch (RuntimeException | LinkageError noActionBar) {
+            // CraftBukkit without Spigot has no action bar; the chat messages still tell the player.
+        }
+    }
+
+    /** A small cloud of particles around the player, seen by everyone nearby; on the player's own thread. */
+    private static void particles(Player player, Particle particle, int count) {
+        if (particle == null) return;
+        try {
+            player.getWorld().spawnParticle(particle, player.getLocation().add(0, 1, 0), count, 0.4, 0.7, 0.4, 0.02);
+        } catch (RuntimeException | LinkageError ignored) {
+            // A particle that needs extra data, or an unknown one, is skipped.
+        }
+    }
+
     private void execute(Player player, Pending request) {
         if (!pending.remove(player.getUniqueId(), request) || !player.isOnline()) return;
         Map<String, String> values = values(request.name);
+        if (request.start != null) clearCountdown(player);
         EconomyService.Withdrawal payment = economy.withdraw(player, request.price);
         if (payment == null) {
             values.put("{cost}", economy.format(request.price));
@@ -182,6 +320,7 @@ public class TeleportService {
                 messages.send(player, "teleport.charged", values);
             }
             sound(player, "success");
+            particles(player, settings.arrivalParticle(), 30);
         }));
     }
 
@@ -206,6 +345,7 @@ public class TeleportService {
         Pending request = pending.remove(player.getUniqueId());
         if (request == null) return;
         if (request.task != null) request.task.cancel();
+        if (request.start != null) clearCountdown(player);
         messages.send(player, "teleport.cancel-" + reason, values(request.name));
         sound(player, "cancel");
     }
@@ -221,19 +361,58 @@ public class TeleportService {
     }
 
     public long cooldownRemaining(Player player, TeleportKind kind) {
-        if (player.hasPermission("dyhomes.bypass.cooldown")) return 0L;
-        long expiresAt = cooldowns.getOrDefault(player.getUniqueId() + ":" + kind.key(), 0L);
-        return Math.max(0L, (expiresAt - System.currentTimeMillis() + 999L) / 1000L);
+        if (cooldowns.isEmpty()) return 0L;
+        long[] until = cooldowns.get(player.getUniqueId());
+        if (until == null) return 0L;
+        long remaining = Math.max(0L, (until[kind.ordinal()] - System.currentTimeMillis() + 999L) / 1000L);
+        return remaining == 0 || player.hasPermission("dyhomes.bypass.cooldown") ? 0L : remaining;
     }
 
     private void startCooldown(Player player, TeleportKind kind) {
-        int configured = Math.max(0, plugin.getConfig().getInt("cooldown." + kind.key(), 0));
-        int seconds = ranks.cooldownSeconds(player, configured);
-        if (seconds > 0) cooldowns.put(player.getUniqueId() + ":" + kind.key(), System.currentTimeMillis() + seconds * 1000L);
+        int seconds = ranks.cooldownSeconds(player, settings.cooldowns()[kind.ordinal()]);
+        if (seconds <= 0) return;
+        long now = System.currentTimeMillis();
+        if (cooldowns.size() > 512) cooldowns.values().removeIf(until -> expired(until, now)); // Players long gone.
+        cooldowns.computeIfAbsent(player.getUniqueId(), id -> new long[TeleportKind.values().length])[kind.ordinal()] = now + seconds * 1000L;
+    }
+
+    private static boolean expired(long[] until, long now) {
+        for (long time : until) if (time > now) return false;
+        return true;
     }
 
     public void clearCooldowns() {
         cooldowns.clear();
+    }
+
+    /**
+     * Marks a player as fighting for combat.block-seconds: until then their teleports are refused. Does nothing
+     * when the setting is 0.
+     */
+    public void tagCombat(Player player) {
+        int seconds = settings.combatSeconds();
+        if (seconds <= 0) return;
+        long now = System.currentTimeMillis();
+        if (combat.size() > 256) combat.values().removeIf(until -> until <= now);
+        combat.put(player.getUniqueId(), now + seconds * 1000L);
+    }
+
+    /** Seconds until the player's combat tag ends; 0 when they are not fighting or have dyhomes.bypass.combat. */
+    public long combatRemaining(Player player) {
+        if (combat.isEmpty()) return 0L;
+        Long until = combat.get(player.getUniqueId());
+        if (until == null) return 0L;
+        long remaining = (until - System.currentTimeMillis() + 999L) / 1000L;
+        if (remaining <= 0) {
+            combat.remove(player.getUniqueId(), until);
+            return 0L;
+        }
+        return player.hasPermission("dyhomes.bypass.combat") ? 0L : remaining;
+    }
+
+    /** True when combat.block-seconds is above 0, so damage between players needs to be recorded. */
+    public boolean combatEnabled() {
+        return settings.combatSeconds() > 0;
     }
 
     public String formatTime(CommandSender sender, long seconds) {
@@ -246,13 +425,12 @@ public class TeleportService {
     }
 
     private void sound(Player player, String event) {
-        if (!plugin.getConfig().getBoolean("feedback.sounds.enabled", true)) return;
-        String name = plugin.getConfig().getString("feedback.sounds." + event, "");
-        if (name == null || name.isBlank()) return;
+        Settings settings = this.settings;
+        if (!settings.sounds()) return;
+        String name = settings.soundNames().getOrDefault(event, "");
+        if (name.isEmpty()) return;
         try {
-            player.playSound(player.getLocation(), name.toLowerCase(Locale.ROOT),
-                    (float) plugin.getConfig().getDouble("feedback.sounds.volume", 1.0),
-                    (float) plugin.getConfig().getDouble("feedback.sounds.pitch", 1.0));
+            player.playSound(player.getLocation(), name, settings.volume(), settings.pitch());
         } catch (RuntimeException ignored) {
             // An unknown sound name only skips the sound.
         }

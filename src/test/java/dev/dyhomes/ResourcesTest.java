@@ -117,4 +117,48 @@ class ResourcesTest {
         assertTrue(resource("messages_tr.yml").getString("commands.home").equals("/ev")
                 && plugin.getStringList("commands.home.aliases").contains("ev"), "the Turkish hint command exists");
     }
+
+    @Test void settingsNewIn130KeepTheOldBehaviourAndAreValidated() {
+        YamlConfiguration config = resource("config.yml");
+        assertFalse(config.getBoolean("spawn.on-join"), "players stay where they logged out");
+        assertFalse(config.getBoolean("spawn.respawn-at-home"), "respawning at the spawn as before");
+        assertFalse(config.getBoolean("homes.delete-confirm"), "/delhome deletes at once as before");
+        assertEquals(0, config.getInt("combat.block-seconds"), "no combat block");
+        assertTrue(config.getStringList("teleport.blocked-worlds").isEmpty());
+        assertEquals("auto", config.getString("tpa.enabled"), "EssentialsX keeps its /tpa");
+        assertEquals("", config.getString("feedback.sounds.countdown"), "no new sound by default");
+        for (String[] bad : new String[][]{{"combat.block-seconds", "-1"}, {"combat.block-seconds", "99999"}}) {
+            YamlConfiguration staged = resource("config.yml");
+            staged.set(bad[0], Integer.parseInt(bad[1]));
+            assertThrows(IllegalArgumentException.class, () -> ConfigValidator.validate(staged), bad[0]);
+        }
+        for (String path : Set.of("spawn.on-join", "spawn.respawn-at-home", "homes.delete-confirm", "combat.players-only",
+                "tpa.auto-accept", "feedback.warmup-action-bar", "feedback.warmup-title", "feedback.particles.enabled")) {
+            YamlConfiguration staged = resource("config.yml");
+            assertTrue(staged.isBoolean(path), path);
+            staged.set(path, "yes");
+            assertThrows(IllegalArgumentException.class, () -> ConfigValidator.validate(staged), path);
+        }
+        YamlConfiguration staged = resource("config.yml");
+        staged.set("teleport.blocked-worlds", "arena");
+        assertThrows(IllegalArgumentException.class, () -> ConfigValidator.validate(staged));
+        staged.set("teleport.blocked-worlds", java.util.List.of("arena"));
+        staged.set("feedback.particles.warmup", 5);
+        assertThrows(IllegalArgumentException.class, () -> ConfigValidator.validate(staged));
+    }
+
+    @Test void tpautoHasATurkishAliasAndNewPermissionsExist() throws Exception {
+        YamlConfiguration plugin = resource("plugin.yml");
+        assertTrue(plugin.getStringList("commands.tpauto.aliases").contains("tpotomatik"));
+        String text = new String(java.util.Objects.requireNonNull(getClass().getClassLoader().getResourceAsStream("plugin.yml"))
+                .readAllBytes(), StandardCharsets.UTF_8);
+        for (String permission : Set.of("dyhomes.tpauto", "dyhomes.bypass.combat", "dyhomes.bypass.spawn-on-join"))
+            assertTrue(text.contains("\n  " + permission + ":"), permission);
+        assertEquals("/evsil", resource("messages_tr.yml").getString("commands.delhome"));
+        assertEquals("onayla", resource("messages_tr.yml").getString("words.confirm"));
+        for (Language language : Language.values()) {
+            java.util.List<String> help = resource(language.fileName()).getStringList("help.player");
+            assertTrue(help.stream().anyMatch(line -> line.contains("/tpauto") || line.contains("/tpotomatik")), language + " help");
+        }
+    }
 }

@@ -26,7 +26,7 @@ commands:
     aliases: [evayarla, evkur, createhome]
   delhome:
     description: Delete one of your homes
-    usage: /<command> <name>
+    usage: /<command> <name> [confirm]
     aliases: [evsil, deletehome, remhome]
   renamehome:
     description: Rename one of your homes
@@ -110,9 +110,13 @@ commands:
     description: Turn incoming teleport requests off or on
     usage: /<command>
     aliases: [tptoggle, tpakapat]
+  tpauto:
+    description: Accept incoming teleport requests automatically, or ask again
+    usage: /<command>
+    aliases: [tpaauto, tpotomatik]
   dyhomes:
     description: DyHomes help, language, reload and import
-    usage: /<command> [help|language|reload|import]
+    usage: /<command> [help [page]|language|reload|import]
     aliases: [dyh]
 
 permissions:
@@ -152,6 +156,15 @@ permissions:
   dyhomes.tpatoggle:
     description: Turn incoming teleport requests off with /tpatoggle.
     default: true
+  dyhomes.tpauto:
+    description: Accept incoming teleport requests automatically with /tpauto.
+    default: true
+  dyhomes.bypass.combat:
+    description: Teleport during a fight (combat.block-seconds).
+    default: op
+  dyhomes.bypass.spawn-on-join:
+    description: Stay where you logged out when spawn.on-join is on.
+    default: false
   dyhomes.warp:
     description: Use /warp and /warps.
     default: true
@@ -189,5 +202,5 @@ permissions:
     description: Set and use homes in any DyClaim claim.
     default: op
   dyhomes.bypass.worlds:
-    description: Set homes in worlds listed in homes.disabled-worlds.
+    description: Set homes in worlds listed in homes.disabled-worlds and teleport out of worlds in teleport.blocked-worlds.
     default: op

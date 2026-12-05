@@ -21,13 +21,19 @@ public class MessageService {
 
     private final DyHomes plugin;
     private final PlayerDataStore playerDataStore;
-    private final Map<Language, FileConfiguration> messages = new HashMap<>();
-    private final Map<Language, FileConfiguration> bundledMessages = new HashMap<>();
+    // Replaced as a whole on reload: on Folia, messages are read on many threads while a reload runs on another.
+    private volatile Map<Language, FileConfiguration> messages = Map.of();
+    private volatile Map<Language, FileConfiguration> bundledMessages = Map.of();
     // Settings read on every message, cached on reload instead of being looked up in config.yml each time.
     private volatile String defaultSetting = "auto";
     private volatile boolean savePlayerChoice = true;
     private volatile boolean usePlayerLocale = true;
     private volatile String prefix = "&7[&6DyHomes&7]";
+    /**
+     * Message texts by language and path after the fallbacks below, filled on first use and cleared on reload, so a
+     * message needs one map lookup instead of up to four YAML lookups.
+     */
+    private volatile Map<Language, Map<String, String>> texts = new java.util.concurrent.ConcurrentHashMap<>();
 
     public MessageService(DyHomes plugin, PlayerDataStore playerDataStore) {
         this.plugin = plugin;
@@ -40,12 +46,16 @@ public class MessageService {
         savePlayerChoice = plugin.getConfig().getBoolean("language.save-player-choice", true);
         usePlayerLocale = plugin.getConfig().getBoolean("language.use-player-locale", true);
         prefix = plugin.getConfig().getString("prefix", "&7[&6DyHomes&7]");
-        messages.clear();
-        bundledMessages.clear();
+        Map<Language, FileConfiguration> loaded = new HashMap<>();
+        Map<Language, FileConfiguration> bundled = new HashMap<>();
         for (Language language : Language.values()) {
-            messages.put(language, YamlConfiguration.loadConfiguration(new File(plugin.getDataFolder(), language.fileName())));
-            bundledMessages.put(language, bundled(language.fileName()));
+            loaded.put(language, YamlConfiguration.loadConfiguration(new File(plugin.getDataFolder(), language.fileName())));
+            bundled.put(language, bundled(language.fileName()));
         }
+        messages = Map.copyOf(loaded);
+        bundledMessages = Map.copyOf(bundled);
+        // Set last: a thread that sees the new cache also sees the new files.
+        texts = new java.util.concurrent.ConcurrentHashMap<>();
     }
 
     public Language language(CommandSender sender) {
@@ -78,6 +88,14 @@ public class MessageService {
 
     public String get(CommandSender sender, String path, Map<String, String> placeholders) {
         Language language = language(sender);
+        String text = texts.computeIfAbsent(language, key -> new java.util.concurrent.ConcurrentHashMap<>())
+                .computeIfAbsent(path, key -> text(language, key));
+        return Colors.color(apply(text, escaped(placeholders)));
+    }
+
+    /** The text of a message: the server's file, then the bundled file, then English; the path itself if none has it. */
+    private String text(Language language, String path) {
+        Map<Language, FileConfiguration> messages = this.messages, bundledMessages = this.bundledMessages;
         FileConfiguration file = messages.getOrDefault(language, messages.get(Language.EN));
         String text = file.getString(path);
         if (text == null) {
@@ -90,7 +108,7 @@ public class MessageService {
         if (text == null || text.equals(path)) {
             text = bundledMessages.get(Language.EN).getString(path, path);
         }
-        return Colors.color(apply(text, escaped(placeholders)));
+        return text == null ? path : text;
     }
 
     /** Placeholder values are data (names, numbers, typed input); their MiniMessage tags are never applied. */
@@ -103,6 +121,7 @@ public class MessageService {
 
     public List<String> getList(CommandSender sender, String path) {
         Language language = language(sender);
+        Map<Language, FileConfiguration> messages = this.messages, bundledMessages = this.bundledMessages;
         FileConfiguration file = messages.getOrDefault(language, messages.get(Language.EN));
         List<String> list = file.getStringList(path);
         if (list.isEmpty()) {

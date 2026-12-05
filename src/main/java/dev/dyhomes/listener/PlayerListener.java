@@ -11,6 +11,7 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import dev.dyhomes.scheduler.Scheduler;
+import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.player.AsyncPlayerPreLoginEvent;
@@ -21,7 +22,10 @@ import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
 import org.bukkit.event.player.PlayerTeleportEvent;
 
-/** Warmup cancellation, /back positions, spawn on first join and respawn, and unloading homes when a player leaves. */
+/**
+ * Warmup cancellation, combat tags, /back positions, spawn on joining, respawning at the spawn or at home, and
+ * unloading homes when a player leaves.
+ */
 public class PlayerListener implements Listener {
     private final DyHomes plugin;
     private final TeleportService teleports;
@@ -31,6 +35,7 @@ public class PlayerListener implements Listener {
     // Read on every move and damage event; cached here and refreshed by reload() instead of read from config.yml.
     private volatile boolean cancelOnMove = true;
     private volatile boolean cancelOnDamage = true;
+    private volatile boolean combatPlayersOnly = true;
 
     public PlayerListener(DyHomes plugin, TeleportService teleports, HomeStore homes, SpawnCommands spawn, BackService back) {
         this.plugin = plugin;
@@ -44,6 +49,7 @@ public class PlayerListener implements Listener {
     public void reload() {
         cancelOnMove = plugin.getConfig().getBoolean("warmup.cancel-on-move", true);
         cancelOnDamage = plugin.getConfig().getBoolean("warmup.cancel-on-damage", true);
+        combatPlayersOnly = plugin.getConfig().getBoolean("combat.players-only", true);
     }
 
     /**
@@ -92,6 +98,21 @@ public class PlayerListener implements Listener {
         if (teleports.hasPending(player)) teleports.cancel(player, "damage");
     }
 
+    /**
+     * combat.block-seconds: a player hit by another player (or, with combat.players-only off, by any mob) cannot
+     * teleport for a while; the attacker neither. Returns at once for non-players and while the setting is 0.
+     */
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onCombat(EntityDamageByEntityEvent event) {
+        if (!(event.getEntity() instanceof Player victim) || !teleports.combatEnabled()) return;
+        org.bukkit.entity.Entity damager = event.getDamager();
+        if (damager instanceof org.bukkit.entity.Projectile projectile && projectile.getShooter() instanceof org.bukkit.entity.Entity shooter)
+            damager = shooter;
+        if (damager == victim || combatPlayersOnly && !(damager instanceof Player)) return;
+        teleports.tagCombat(victim);
+        if (damager instanceof Player attacker) teleports.tagCombat(attacker);
+    }
+
     @EventHandler
     public void onQuit(PlayerQuitEvent event) {
         teleports.cancelSilently(event.getPlayer());
@@ -99,28 +120,69 @@ public class PlayerListener implements Listener {
         back.forget(event.getPlayer().getUniqueId());
     }
 
+    /**
+     * New players go to the server spawn (spawn.on-first-join); with spawn.on-join every player goes to the spawn of
+     * their world on each join, unless they have dyhomes.bypass.spawn-on-join. Only a spawn set with /setspawn counts.
+     */
     @EventHandler
     public void onJoin(PlayerJoinEvent event) {
         Player player = event.getPlayer();
-        if (player.hasPlayedBefore() || !plugin.getConfig().getBoolean("spawn.on-first-join", true)) return;
-        if (plugin.spawnStore().spawn() == null) return; // Only a spawn set with /setspawn moves new players.
+        boolean first = !player.hasPlayedBefore();
+        if (first) {
+            if (!plugin.getConfig().getBoolean("spawn.on-first-join", true) || plugin.spawnStore().spawn() == null) return;
+        } else if (!plugin.getConfig().getBoolean("spawn.on-join", false) || !plugin.spawnStore().anySet()
+                || player.hasPermission("dyhomes.bypass.spawn-on-join")) {
+            return;
+        }
         plugin.scheduler().runLater(player, () -> {
-            Location destination = spawn.spawnLocation();
-            if (player.isOnline() && destination != null) {
-                back.ignoreNext(player.getUniqueId());
-                teleports.teleportNow(player, destination);
-            }
+            if (!player.isOnline()) return;
+            Location destination = first ? spawn.spawnLocation() : spawn.spawnLocation(player.getWorld());
+            if (destination != null) moveNow(player, destination);
         }, 2L);
+    }
+
+    /** DyHomes moving a player by itself (joining, respawning on Folia); the place they left is not a /back target. */
+    private void moveNow(Player player, Location destination) {
+        java.util.UUID id = player.getUniqueId();
+        back.ignoreNext(id);
+        java.util.concurrent.CompletableFuture<Boolean> done = teleports.teleportNow(player, destination);
+        if (done == null) back.stopIgnoring(id);
+        else done.whenComplete((moved, failure) -> back.stopIgnoring(id));
     }
 
     @EventHandler(priority = EventPriority.HIGH)
     public void onRespawn(PlayerRespawnEvent event) {
         teleports.cancelSilently(event.getPlayer());
-        if (!plugin.getConfig().getBoolean("spawn.on-respawn", true) || !plugin.spawnStore().anySet()) return;
         if (event.isBedSpawn() || event.isAnchorSpawn()) return;
+        Location home = respawnHome(event.getPlayer());
+        if (home != null) {
+            event.setRespawnLocation(home);
+            return;
+        }
+        if (!plugin.getConfig().getBoolean("spawn.on-respawn", true) || !plugin.spawnStore().anySet()) return;
         // With spawn.per-world the spawn of the world the player died in; otherwise the server spawn.
         Location destination = spawn.respawnLocation(event.getPlayer().getWorld());
         if (destination != null) event.setRespawnLocation(destination);
+    }
+
+    /**
+     * spawn.respawn-at-home: the home a player without a bed or respawn anchor comes back to life at; their home
+     * named "home", or their only home. Null when the setting is off, there is no such home, its world is not loaded or
+     * the player's DyClaim access there is gone.
+     */
+    Location respawnHome(Player player) {
+        if (!plugin.getConfig().getBoolean("spawn.respawn-at-home", false)) return null;
+        java.util.UUID id = player.getUniqueId();
+        dev.dyhomes.model.Home home = homes.home(id, dev.dyhomes.model.Names.DEFAULT_HOME).orElse(null);
+        if (home == null) {
+            java.util.List<dev.dyhomes.model.Home> owned = homes.homes(id);
+            if (owned.size() == 1) home = owned.get(0);
+        }
+        Location location = home == null ? null : home.location().toLocation();
+        if (location == null) return null;
+        dev.dyhomes.claim.ClaimAccess claims = plugin.claims();
+        if (claims != null && claims.canUse(player, location) != dev.dyhomes.claim.ClaimAccess.Result.ALLOWED) return null;
+        return location;
     }
 
     /**
@@ -132,7 +194,9 @@ public class PlayerListener implements Listener {
         Player player = event.getEntity();
         teleports.cancelSilently(player);
         back.died(player, player.getLocation());
-        if (!Scheduler.FOLIA || !plugin.getConfig().getBoolean("spawn.on-respawn", true) || !plugin.spawnStore().anySet()) return;
+        if (!Scheduler.FOLIA) return;
+        boolean toSpawn = plugin.getConfig().getBoolean("spawn.on-respawn", true) && plugin.spawnStore().anySet();
+        if (!toSpawn && !plugin.getConfig().getBoolean("spawn.respawn-at-home", false)) return;
         if (player.getBedSpawnLocation() != null) return;
         awaitRespawn(player, player.getWorld(), 0);
     }
@@ -144,11 +208,10 @@ public class PlayerListener implements Listener {
                 if (attempts < 1200) awaitRespawn(player, died, attempts + 1); // Waits up to ten minutes on the death screen.
                 return;
             }
-            Location destination = spawn.respawnLocation(died);
-            if (destination != null) {
-                back.ignoreNext(player.getUniqueId());
-                teleports.teleportNow(player, destination);
-            }
+            Location destination = respawnHome(player);
+            if (destination == null && plugin.getConfig().getBoolean("spawn.on-respawn", true) && plugin.spawnStore().anySet())
+                destination = spawn.respawnLocation(died);
+            if (destination != null) moveNow(player, destination);
         }, 10L);
     }
 }

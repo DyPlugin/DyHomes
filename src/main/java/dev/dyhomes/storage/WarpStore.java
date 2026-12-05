@@ -25,15 +25,31 @@ public class WarpStore {
     private final File file;
     private final Logger logger;
     private Map<String, Warp> warps = new LinkedHashMap<>();
+    /** The sorted list handed out by {@link #warps()}; rebuilt only after a change, not on every call. */
+    private List<Warp> sorted;
     private boolean locked;
+    private final DeferredWriter writer;
 
     public WarpStore(File dataFolder, Logger logger) {
+        this(dataFolder, logger, null);
+    }
+
+    /** With an executor, warps.yml is written off the calling thread; null writes at once. */
+    public WarpStore(File dataFolder, Logger logger, java.util.concurrent.Executor io) {
         this.file = new File(dataFolder, "warps.yml");
         this.logger = logger;
+        this.writer = io == null ? null : new DeferredWriter(file, logger, io);
         reload();
     }
 
+    /** Writes a pending change now; called when the plugin stops. */
+    public void flush() {
+        if (writer != null) writer.flush();
+    }
+
     public synchronized void reload() {
+        flush();
+        sorted = null;
         Map<String, Warp> loaded = new LinkedHashMap<>();
         try {
             YamlConfiguration data = YamlFiles.load(file);
@@ -66,10 +82,14 @@ public class WarpStore {
         }
     }
 
+    /** Every warp sorted by name; an unmodifiable list shared until the next change. */
     public synchronized List<Warp> warps() {
-        List<Warp> list = new ArrayList<>(warps.values());
-        list.sort(Comparator.comparing(Warp::key));
-        return list;
+        if (sorted == null) {
+            List<Warp> list = new ArrayList<>(warps.values());
+            list.sort(Comparator.comparing(Warp::key));
+            sorted = List.copyOf(list);
+        }
+        return sorted;
     }
 
     /** Categories of the warps, sorted, each once (spelling of the first warp found). */
@@ -95,6 +115,7 @@ public class WarpStore {
         } catch (IOException failure) {
             if (previous == null) warps.remove(warp.key());
             else warps.put(warp.key(), previous);
+            sorted = null;
             throw failure;
         }
         return previous;
@@ -108,12 +129,14 @@ public class WarpStore {
             write();
         } catch (IOException failure) {
             warps.put(removed.key(), removed);
+            sorted = null;
             throw failure;
         }
         return removed;
     }
 
     private void write() throws IOException {
+        sorted = null;
         YamlConfiguration data = new YamlConfiguration();
         data.createSection("warps");
         for (Warp warp : warps.values()) {
@@ -126,6 +149,7 @@ public class WarpStore {
             entry.set("permission", warp.permission());
             warp.location().write(entry);
         }
-        YamlFiles.save(data, file);
+        if (writer != null) writer.submit(data.saveToString());
+        else YamlFiles.save(data, file);
     }
 }

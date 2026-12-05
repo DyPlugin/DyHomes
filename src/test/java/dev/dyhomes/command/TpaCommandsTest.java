@@ -199,4 +199,29 @@ class TpaCommandsTest {
         assertEquals(10_000, tpa.cooldownRemaining(sam.getUniqueId(), 30_000, now + 20_000));
         assertEquals(0, tpa.cooldownRemaining(sam.getUniqueId(), 0, now));
     }
+
+    @Test void tpautoAcceptsIncomingRequestsAtOnceAndIsSaved() {
+        run(sam, "tpauto");
+        verify(messages).send(sam, "tpa.auto-on");
+        assertTrue(new PlayerDataStore(folder, Logger.getLogger("test")).tpaAuto(sam.getUniqueId()), "the choice is saved");
+        run(alex, "tpa", "Sam");
+        verify(messages).send(eq(sam), eq("tpa.auto-accepted"), anyMap());
+        verify(messages, never()).send(eq(sam), eq("tpa.received"), anyMap());
+        verify(teleports).request(eq(alex), eq(TeleportKind.TPA), eq("Sam"), any(), isNull(), eq(false), isNull());
+        assertTrue(tpa.incoming(sam.getUniqueId(), System.currentTimeMillis()).isEmpty(), "the request was answered");
+        run(sam, "tpauto");
+        verify(messages).send(sam, "tpa.auto-off");
+        run(alex, "tpa", "Sam");
+        verify(messages).send(eq(sam), eq("tpa.received"), anyMap());
+    }
+
+    @Test void tpautoCanBeTurnedOffByTheServer() {
+        run(sam, "tpauto");
+        config.set("tpa.auto-accept", false);
+        run(sam, "tpauto");
+        verify(messages).send(sam, "tpa.auto-disabled");
+        run(alex, "tpa", "Sam");
+        verify(messages).send(eq(sam), eq("tpa.received"), anyMap());
+        verify(teleports, never()).request(any(), any(), any(), any(), any(), anyBoolean(), any());
+    }
 }

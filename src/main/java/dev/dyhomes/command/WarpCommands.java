@@ -93,7 +93,8 @@ public class WarpCommands implements CommandExecutor, TabCompleter {
                 return;
             }
             Commands.sendNames(sender, messages, "warps.category-list", Map.of("{category}", inCategory.get(0).category(),
-                    "{count}", String.valueOf(inCategory.size())), inCategory.stream().map(Warp::name).toList(), warpCommand);
+                    "{count}", String.valueOf(inCategory.size())), inCategory.stream().map(Warp::name).toList(), warpCommand, List.of(),
+                    details(sender, inCategory, false));
             return;
         }
         if (usable.isEmpty()) {
@@ -102,7 +103,7 @@ public class WarpCommands implements CommandExecutor, TabCompleter {
         }
         if (!categories) {
             Commands.sendNames(sender, messages, "warps.list", Map.of("{count}", String.valueOf(usable.size())),
-                    usable.stream().map(Warp::name).toList(), warpCommand);
+                    usable.stream().map(Warp::name).toList(), warpCommand, List.of(), details(sender, usable, true));
             return;
         }
         Map<String, String> found = new java.util.TreeMap<>();
@@ -112,7 +113,28 @@ public class WarpCommands implements CommandExecutor, TabCompleter {
                 messages.get(sender, "commands.warps") + " ");
         List<String> other = usable.stream().filter(warp -> warp.category() == null).map(Warp::name).toList();
         if (!other.isEmpty())
-            Commands.sendNames(sender, messages, "warps.uncategorized", Map.of("{count}", String.valueOf(other.size())), other, warpCommand);
+            Commands.sendNames(sender, messages, "warps.uncategorized", Map.of("{count}", String.valueOf(other.size())), other, warpCommand,
+                    List.of(), details(sender, usable, false));
+    }
+
+    /** Hover lines for a warp in a list: its category (when the list mixes them), price and where it is. */
+    private java.util.function.Function<String, String> details(CommandSender sender, List<Warp> listed, boolean showCategory) {
+        Map<String, Warp> byName = new java.util.HashMap<>();
+        for (Warp warp : listed) byName.put(warp.name(), warp);
+        dev.dyhomes.economy.EconomyService economy = plugin.economy();
+        return name -> {
+            Warp warp = byName.get(name);
+            if (warp == null) return null;
+            StringBuilder text = new StringBuilder();
+            if (showCategory && warp.category() != null && plugin.getConfig().getBoolean("warps.categories", true))
+                text.append(messages.get(sender, "list.hover-category", Map.of("{category}", warp.category()))).append('\n');
+            if (economy != null && sender instanceof Player player) {
+                double price = customSettings() && warp.price() != null ? economy.price(player, warp.price())
+                        : economy.price(player, dev.dyhomes.economy.EconomyService.Action.WARP);
+                if (price > 0) text.append(messages.get(sender, "list.hover-price", Map.of("{price}", economy.format(price)))).append('\n');
+            }
+            return text.append(Commands.location(sender, messages, warp.location())).toString();
+        };
     }
 
     private void set(CommandSender sender, String[] args) {
