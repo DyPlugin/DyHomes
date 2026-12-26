@@ -41,7 +41,7 @@ public class DyHomes extends JavaPlugin {
 
     private static DyHomes instance;
     /** Releases whose stock message texts are bundled, so texts nobody edited follow the current wording. */
-    static final java.util.List<String> LEGACY_VERSIONS = java.util.List.of("1.0.0-BETA", "1.0.0", "1.1.0", "1.2.0");
+    static final java.util.List<String> LEGACY_VERSIONS = java.util.List.of("1.0.0-BETA", "1.0.0", "1.1.0", "1.2.0", "1.3.0");
 
     private Scheduler scheduler;
     private PlayerDataStore playerData;
@@ -51,6 +51,9 @@ public class DyHomes extends JavaPlugin {
     private PublicHomeIndex publicHomes;
     private dev.dyhomes.storage.SharedHomeIndex sharedHomes;
     private PlayerListener playerListener;
+    private dev.dyhomes.listener.WarpSignListener warpSigns;
+    private dev.dyhomes.storage.IoQueue io;
+    private dev.dyhomes.storage.BackStore savedBack;
     private BackService back;
     private MapService maps;
     private MessageService messages;
@@ -77,15 +80,16 @@ public class DyHomes extends JavaPlugin {
         for (Language language : Language.values()) ensureMessageDefaults(language.fileName());
 
         scheduler = new Scheduler(this);
-        // Every data file is written off the server thread; offline players' homes are read there too.
-        java.util.concurrent.Executor io = task -> scheduler.runAsync(task);
+        // Every data file is written off the server thread, two at a time; offline players' homes are read there too.
+        io = new dev.dyhomes.storage.IoQueue(task -> scheduler.runAsync(task), 2, getLogger());
         playerData = new PlayerDataStore(getDataFolder(), getLogger(), io);
         homes = new HomeStore(getDataFolder(), getLogger(), io);
         warps = new WarpStore(getDataFolder(), getLogger(), io);
         spawns = new SpawnStore(getDataFolder(), getLogger(), io);
         publicHomes = new PublicHomeIndex(getDataFolder(), getLogger(), io);
         sharedHomes = new dev.dyhomes.storage.SharedHomeIndex(getDataFolder(), getLogger(), io);
-        back = new BackService(this::getConfig);
+        savedBack = new dev.dyhomes.storage.BackStore(getDataFolder(), getLogger(), io);
+        back = new BackService(this::getConfig, savedBack);
         messages = new MessageService(this, playerData);
         ranks = new RankRules(this::getConfig);
         economy = new EconomyService(this);
@@ -109,6 +113,18 @@ public class DyHomes extends JavaPlugin {
 
         playerListener = new PlayerListener(this, teleports, homes, spawnCommands, back);
         getServer().getPluginManager().registerEvents(playerListener, this);
+        warpSigns = new dev.dyhomes.listener.WarpSignListener(this, messages, warps, warpCommands);
+        getServer().getPluginManager().registerEvents(warpSigns, this);
+        // After /reload or a plugin manager, players are online already and neither log in nor join again.
+        for (org.bukkit.entity.Player online : getServer().getOnlinePlayers()) {
+            playerListener.preload(online.getUniqueId());
+            tpaCommands.loadChoice(online);
+        }
+        // Once a minute: files that could not be written are tried again, and data of unfinished logins is dropped.
+        scheduler.runGlobalTimer(() -> {
+            retryFailedWrites();
+            playerListener.dropUnfinishedLogins(System.currentTimeMillis());
+        }, 1200L, 1200L);
         startPlaceholders();
         startMetrics();
         maps = new MapService(this);
@@ -125,17 +141,31 @@ public class DyHomes extends JavaPlugin {
         if (teleports != null) teleports.cancelAll();
         if (maps != null) maps.stop();
         if (updateChecker != null) updateChecker.cancel();
-        // Changes still waiting to be written are written now.
-        if (homes != null) homes.flush();
-        if (warps != null) warps.flush();
-        if (spawns != null) spawns.flush();
-        if (playerData != null) playerData.flush();
-        if (publicHomes != null) publicHomes.flush();
-        if (sharedHomes != null) sharedHomes.flush();
+        // Changes still waiting to be written are written now, on this thread.
+        if (io != null) io.close();
+        if (back != null) back.saveAll();
+        boolean saved = homes == null || homes.flush();
+        if (warps != null) saved &= warps.flush();
+        if (spawns != null) saved &= spawns.flush();
+        if (playerData != null) saved &= playerData.flush();
+        if (publicHomes != null) saved &= publicHomes.flush();
+        if (sharedHomes != null) saved &= sharedHomes.flush();
+        if (savedBack != null) saved &= savedBack.flush();
+        if (!saved) getLogger().severe("Some data files could not be written; the latest changes in them are lost. Check the disk space and the file permissions.");
         stopPlaceholders();
         if (metrics != null) metrics.shutdown();
         if (scheduler != null) scheduler.cancelAll();
         getLogger().info("DyHomes disabled.");
+    }
+
+    private void retryFailedWrites() {
+        homes.retry();
+        warps.retry();
+        spawns.retry();
+        playerData.retry();
+        publicHomes.retry();
+        sharedHomes.retry();
+        savedBack.retry();
     }
 
     private <T extends CommandExecutor & TabCompleter> void register(T handler, String... names) {
@@ -157,13 +187,6 @@ public class DyHomes extends JavaPlugin {
         playerData.reload();
         homes.flush();
         homes.clearCache();
-        // Online players' homes are read again off the server thread, so their next /home needs no disk read.
-        for (org.bukkit.entity.Player online : getServer().getOnlinePlayers()) {
-            java.util.UUID id = online.getUniqueId();
-            scheduler.runAsync(() -> {
-                if (getServer().getPlayer(id) != null) homes.preload(id);
-            });
-        }
         warps.reload();
         spawns.reload();
         publicHomes.reload();
@@ -172,6 +195,9 @@ public class DyHomes extends JavaPlugin {
         teleports.reload();
         back.reload();
         playerListener.reload();
+        warpSigns.reload();
+        // Online players' homes are read again off the server thread, so their next /home needs no disk read.
+        for (org.bukkit.entity.Player online : getServer().getOnlinePlayers()) playerListener.preload(online.getUniqueId());
         economy.reload();
         updateChecker.reload();
         stopPlaceholders();

@@ -57,6 +57,10 @@ class TeleportServiceTest {
             ((Runnable) call.getArgument(1)).run();
             return task;
         });
+        when(scheduler.run(any(), any(), any())).thenAnswer(call -> {
+            ((Runnable) call.getArgument(1)).run();
+            return task;
+        });
         when(scheduler.runLater(any(), any(), anyLong())).thenReturn(task);
         when(scheduler.teleport(any(), any())).thenReturn(CompletableFuture.completedFuture(true));
         config.set("warmup.seconds", 3);

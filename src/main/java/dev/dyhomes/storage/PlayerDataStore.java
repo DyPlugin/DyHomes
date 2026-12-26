@@ -32,7 +32,7 @@ public class PlayerDataStore {
     }
 
     public synchronized void reload() {
-        writer.flush();
+        if (!writer.flush()) return; // The change in memory is newer than the file.
         languages.clear();
         try {
             data = YamlFiles.load(file);
@@ -86,12 +86,22 @@ public class PlayerDataStore {
         save();
     }
 
+    /** The file holds every player, so its text is built in the background instead of on each change. */
     private void save() {
-        writer.submit(data.saveToString());
+        writer.submit(() -> {
+            synchronized (this) {
+                return data.saveToString();
+            }
+        });
     }
 
-    /** Writes a pending change now; called when the plugin stops. */
-    public void flush() {
-        writer.flush();
+    /** Writes a pending change now; called when the plugin stops. False when the file could not be written. */
+    public boolean flush() {
+        return writer.flush();
+    }
+
+    /** Tries the file again when it could not be written; called once a minute. */
+    public void retry() {
+        writer.retry();
     }
 }

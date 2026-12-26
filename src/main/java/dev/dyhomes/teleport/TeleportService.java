@@ -25,7 +25,8 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * The teleport flow shared by homes, warps and spawn: blocked worlds, combat, cooldown, price, DyClaim access,
  * destination safety, the cancellable API event, warmup (with an optional countdown in the action bar or title),
- * payment and the teleport itself. A new request replaces a pending one. Settings are cached by {@link #reload()}.
+ * payment, the teleport itself and the optional protection after arriving. A new request replaces a pending one.
+ * Settings are cached by {@link #reload()}.
  */
 public class TeleportService {
     private final DyHomes plugin;
@@ -39,12 +40,14 @@ public class TeleportService {
     private final Map<UUID, long[]> cooldowns = new ConcurrentHashMap<>();
     /** When each player's combat tag ends (combat.block-seconds). */
     private final Map<UUID, Long> combat = new ConcurrentHashMap<>();
+    /** When each player's protection after a teleport ends (teleport.invulnerable-seconds). */
+    private final Map<UUID, Long> arrivals = new ConcurrentHashMap<>();
     private volatile Settings settings;
 
     /** Settings read on every teleport and every countdown second, cached instead of read from config.yml each time. */
     record Settings(int warmupSeconds, boolean safety, int maxFall, boolean sounds, Map<String, String> soundNames, float volume,
                     float pitch, boolean actionBar, boolean title, boolean particles, Particle warmupParticle, Particle arrivalParticle,
-                    int combatSeconds, Set<String> blockedWorlds, int[] cooldowns) {
+                    int combatSeconds, Set<String> blockedWorlds, int[] cooldowns, int invulnerableSeconds) {
         /** True when the warmup shows something every second, so it runs as a one-second countdown. */
         boolean countdown() {
             return actionBar || title || warmupParticle != null || sounds && !soundNames.getOrDefault("countdown", "").isEmpty();
@@ -81,7 +84,9 @@ public class TeleportService {
                 config.getBoolean("feedback.warmup-action-bar", false), config.getBoolean("feedback.warmup-title", false), particles,
                 particles ? configuredParticle(config, "feedback.particles.warmup") : null,
                 particles ? configuredParticle(config, "feedback.particles.arrival") : null,
-                Math.max(0, config.getInt("combat.block-seconds", 0)), Set.copyOf(blocked), cooldownSeconds);
+                Math.max(0, config.getInt("combat.block-seconds", 0)), Set.copyOf(blocked), cooldownSeconds,
+                Math.max(0, config.getInt("teleport.invulnerable-seconds", 0)));
+        if (settings.invulnerableSeconds() == 0) arrivals.clear();
     }
 
     private Particle configuredParticle(FileConfiguration config, String path) {
@@ -89,14 +94,47 @@ public class TeleportService {
         Particle particle = particle(name);
         if (particle == null && name != null && !name.isBlank())
             plugin.getLogger().warning(path + ": no particle named '" + name + "' on this server; none is shown.");
+        if (particle != null && particle.getDataType() != Void.class) {
+            plugin.getLogger().warning(path + ": the particle '" + name + "' needs a colour, block or other data on this server; none is shown.");
+            return null;
+        }
         return particle;
+    }
+
+    /**
+     * Names Minecraft 1.20.5 gave to particles that Bukkit called differently before, and the old names. Either one
+     * works on every server, so a config.yml keeps working after a Minecraft update.
+     */
+    private static final Map<String, String> RENAMED_PARTICLES = renamedParticles("POOF", "EXPLOSION_NORMAL", "EXPLOSION", "EXPLOSION_LARGE",
+            "EXPLOSION_EMITTER", "EXPLOSION_HUGE", "FIREWORK", "FIREWORKS_SPARK", "BUBBLE", "WATER_BUBBLE", "SPLASH", "WATER_SPLASH",
+            "FISHING", "WATER_WAKE", "UNDERWATER", "SUSPENDED", "ENCHANTED_HIT", "CRIT_MAGIC", "SMOKE", "SMOKE_NORMAL",
+            "LARGE_SMOKE", "SMOKE_LARGE", "WITCH", "SPELL_WITCH", "DRIPPING_WATER", "DRIP_WATER", "DRIPPING_LAVA", "DRIP_LAVA",
+            "ANGRY_VILLAGER", "VILLAGER_ANGRY", "HAPPY_VILLAGER", "VILLAGER_HAPPY", "MYCELIUM", "TOWN_AURA",
+            "ENCHANT", "ENCHANTMENT_TABLE", "ITEM_SLIME", "SLIME", "RAIN", "WATER_DROP", "ELDER_GUARDIAN", "MOB_APPEARANCE",
+            "TOTEM_OF_UNDYING", "TOTEM");
+
+    private static Map<String, String> renamedParticles(String... pairs) {
+        Map<String, String> names = new HashMap<>();
+        for (int i = 0; i < pairs.length; i += 2) {
+            names.put(pairs[i], pairs[i + 1]);
+            names.put(pairs[i + 1], pairs[i]);
+        }
+        return Map.copyOf(names);
     }
 
     /** A particle by name (portal, reverse_portal...), or null for none or an unknown name. */
     static Particle particle(String name) {
         if (name == null || name.isBlank()) return null;
+        String constant = name.trim().toUpperCase(Locale.ROOT);
+        if (constant.startsWith("MINECRAFT:")) constant = constant.substring("MINECRAFT:".length());
+        Particle particle = constant(constant);
+        String other = RENAMED_PARTICLES.get(constant);
+        return particle == null && other != null ? constant(other) : particle;
+    }
+
+    private static Particle constant(String name) {
         try {
-            return Particle.valueOf(name.trim().toUpperCase(Locale.ROOT));
+            return Particle.valueOf(name);
         } catch (RuntimeException | LinkageError unknown) {
             return null;
         }
@@ -136,18 +174,7 @@ public class TeleportService {
             messages.send(player, "teleport.world-missing", values);
             return;
         }
-        if (!settings.blockedWorlds().isEmpty() && player.getWorld() != null
-                && settings.blockedWorlds().contains(player.getWorld().getName().toLowerCase(Locale.ROOT))
-                && !player.hasPermission("dyhomes.bypass.worlds")) {
-            messages.send(player, "teleport.world-blocked", values);
-            return;
-        }
-        long fighting = combatRemaining(player);
-        if (fighting > 0) {
-            values.put("{time}", formatTime(player, fighting));
-            messages.send(player, "teleport.combat", values);
-            return;
-        }
+        if (heldBack(player, values)) return;
         long remaining = cooldownRemaining(player, kind);
         if (remaining > 0) {
             values.put("{time}", formatTime(player, remaining));
@@ -200,6 +227,37 @@ public class TeleportService {
                     }
                     begin(player, request);
                 }));
+    }
+
+    /** True (and tells the player) while they stand in a blocked world or are in combat. */
+    private boolean heldBack(Player player, Map<String, String> values) {
+        Settings settings = this.settings;
+        if (!settings.blockedWorlds().isEmpty() && player.getWorld() != null
+                && settings.blockedWorlds().contains(player.getWorld().getName().toLowerCase(Locale.ROOT))
+                && !player.hasPermission("dyhomes.bypass.worlds")) {
+            messages.send(player, "teleport.world-blocked", values);
+            return true;
+        }
+        long fighting = combatRemaining(player);
+        if (fighting <= 0) return false;
+        values.put("{time}", formatTime(player, fighting));
+        messages.send(player, "teleport.combat", values);
+        return true;
+    }
+
+    /**
+     * Whether a player can arrive at the location, or true when safety.enabled is off. Reads blocks, so it must run on
+     * the thread that owns the location.
+     */
+    public boolean safe(Location destination) {
+        Settings settings = this.settings;
+        return !settings.safety() || SafetyCheck.check(destination, settings.maxFall()) == SafetyCheck.Result.SAFE;
+    }
+
+    /** {@link #safe(Location)} from any thread: loads the chunk and reads the blocks where the server allows it. */
+    public CompletableFuture<Boolean> checkSafe(Location destination) {
+        if (!settings.safety()) return CompletableFuture.completedFuture(true);
+        return scheduler.loadChunk(destination).thenCompose(loaded -> scheduler.supplyAt(destination, () -> safe(destination)));
     }
 
     /** Teleports without warmup, cooldown, price or checks; used for the spawn on joining and respawning. */
@@ -296,7 +354,11 @@ public class TeleportService {
     private void execute(Player player, Pending request) {
         if (!pending.remove(player.getUniqueId(), request) || !player.isOnline()) return;
         Map<String, String> values = values(request.name);
-        if (request.start != null) clearCountdown(player);
+        if (request.start != null) {
+            clearCountdown(player);
+            // A fight may have started during the warmup, for example when the waiting player hit someone.
+            if (heldBack(player, values)) return;
+        }
         EconomyService.Withdrawal payment = economy.withdraw(player, request.price);
         if (payment == null) {
             values.put("{cost}", economy.format(request.price));
@@ -321,7 +383,46 @@ public class TeleportService {
             }
             sound(player, "success");
             particles(player, settings.arrivalParticle(), 30);
+            protect(player);
+        }, () -> {
+            // The player left before the result could be handled; money for a teleport that failed still goes back.
+            if (failure != null || !Boolean.TRUE.equals(success)) payment.refund();
         }));
+    }
+
+    /** teleport.invulnerable-seconds: the player takes no damage for a while after arriving, until they attack. */
+    private void protect(Player player) {
+        int seconds = settings.invulnerableSeconds();
+        if (seconds <= 0) return;
+        arrivals.put(player.getUniqueId(), System.currentTimeMillis() + seconds * 1000L);
+        messages.send(player, "teleport.protected", Map.of("{seconds}", String.valueOf(seconds)));
+    }
+
+    /** True while any player is protected after a teleport; lets the damage listener return at once otherwise. */
+    public boolean anyProtected() {
+        return !arrivals.isEmpty();
+    }
+
+    /** True while the player takes no damage after a teleport. */
+    public boolean isProtected(Player player) {
+        Long until = arrivals.get(player.getUniqueId());
+        if (until == null) return false;
+        if (until > System.currentTimeMillis()) return true;
+        arrivals.remove(player.getUniqueId(), until);
+        return false;
+    }
+
+    /** Ends the protection of a player who attacks, and tells them. */
+    public void endProtection(Player player) {
+        if (!isProtected(player)) return;
+        arrivals.remove(player.getUniqueId());
+        messages.send(player, "teleport.protection-ended");
+    }
+
+    /** Forgets a player who left. */
+    public void forget(Player player) {
+        cancelSilently(player);
+        arrivals.remove(player.getUniqueId());
     }
 
     public boolean hasPending(Player player) {

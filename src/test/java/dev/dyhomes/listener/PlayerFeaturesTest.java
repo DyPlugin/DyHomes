@@ -62,7 +62,12 @@ class PlayerFeaturesTest {
             call.<Runnable>getArgument(1).run();
             return null;
         });
+        when(scheduler.run(any(), any())).thenAnswer(call -> {
+            call.<Runnable>getArgument(1).run();
+            return null;
+        });
         when(plugin.scheduler()).thenReturn(scheduler);
+        when(teleports.safe(any())).thenReturn(true);
         when(player.getUniqueId()).thenReturn(id);
         when(player.isOnline()).thenReturn(true);
         when(player.getWorld()).thenReturn(world);
@@ -150,6 +155,29 @@ class PlayerFeaturesTest {
         when(event.isBedSpawn()).thenReturn(true);
         listener.onRespawn(event);
         verify(event, times(1)).setRespawnLocation(any());
+    }
+
+    /** 1.3.0 respawned players in lava at their home, where they died again. */
+    @Test void anUnsafeHomeIsNotARespawnPoint() throws Exception {
+        homes.put(new Home(id, "home", new SavedLocation("world", null, 50.5, 70, 50.5, 0f, 0f), 1L));
+        config.set("spawn.respawn-at-home", true);
+        Location spawnPoint = new Location(world, 0.5, 80, 0.5);
+        when(spawns.anySet()).thenReturn(true);
+        when(spawn.respawnLocation(any())).thenReturn(spawnPoint);
+        when(teleports.safe(any())).thenReturn(false);
+        when(teleports.teleportNow(any(), any())).thenReturn(CompletableFuture.completedFuture(true));
+        PlayerRespawnEvent event = mock(PlayerRespawnEvent.class);
+        when(event.getPlayer()).thenReturn(player);
+        when(event.getRespawnLocation()).thenReturn(new Location(world, 5, 64, 5));
+        listener.onRespawn(event);
+        verify(event, never()).setRespawnLocation(argThat(location -> location.getBlockX() == 50));
+        // Folia moves the player after the respawn and checks the home on the thread that owns it.
+        when(teleports.checkSafe(any())).thenReturn(CompletableFuture.completedFuture(false));
+        listener.moveAfterRespawn(player, world);
+        verify(teleports).teleportNow(player, spawnPoint);
+        when(teleports.checkSafe(any())).thenReturn(CompletableFuture.completedFuture(true));
+        listener.moveAfterRespawn(player, world);
+        verify(teleports).teleportNow(eq(player), argThat(location -> location.getBlockX() == 50));
     }
 
     @Test void aHomeInALostClaimIsNotARespawnPoint() throws Exception {

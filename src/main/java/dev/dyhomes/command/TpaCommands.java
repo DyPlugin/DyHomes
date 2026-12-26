@@ -63,7 +63,9 @@ public class TpaCommands implements CommandExecutor, TabCompleter, Listener {
         String name = command.getName();
         if (!enabled(plugin)) {
             if (essentials()) {
-                Bukkit.dispatchCommand(sender, "essentials:" + name + (args.length > 0 ? " " + String.join(" ", args) : ""));
+                // EssentialsX calls this one /tptoggle; the other names are the same.
+                String theirs = name.equals("tpatoggle") ? "tptoggle" : name;
+                Bukkit.dispatchCommand(sender, "essentials:" + theirs + (args.length > 0 ? " " + String.join(" ", args) : ""));
             } else {
                 messages.send(sender, "tpa.disabled");
             }
@@ -289,7 +291,12 @@ public class TpaCommands implements CommandExecutor, TabCompleter, Listener {
 
     @EventHandler
     public void onJoin(PlayerJoinEvent event) {
-        tpa.setAccepting(event.getPlayer().getUniqueId(), playerData.tpaAccepting(event.getPlayer().getUniqueId()));
+        loadChoice(event.getPlayer());
+    }
+
+    /** Applies the player's saved /tpatoggle choice; also called for players already online when the plugin starts. */
+    public void loadChoice(Player player) {
+        tpa.setAccepting(player.getUniqueId(), playerData.tpaAccepting(player.getUniqueId()));
     }
 
     @EventHandler

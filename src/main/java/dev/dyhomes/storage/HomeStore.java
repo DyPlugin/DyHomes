@@ -62,9 +62,16 @@ public class HomeStore {
         return CompletableFuture.supplyAsync(() -> peek(owner), io);
     }
 
-    /** Writes every pending change now; called when the plugin stops. */
-    public void flush() {
-        for (DeferredWriter writer : writers.values()) writer.flush();
+    /** Writes every pending change now; called when the plugin stops. False when a file could not be written. */
+    public boolean flush() {
+        boolean saved = true;
+        for (DeferredWriter writer : writers.values()) saved &= writer.flush();
+        return saved;
+    }
+
+    /** Tries files again that could not be written; called once a minute. */
+    public void retry() {
+        for (DeferredWriter writer : writers.values()) writer.retry();
     }
 
     /** A player's homes sorted by name. Homes are kept sorted, so this is a plain copy. */
@@ -209,9 +216,8 @@ public class HomeStore {
         Map<String, Home> homes = new TreeMap<>();
         File file = file(owner);
         DeferredWriter writer = writers.get(owner);
-        if (writer != null) writer.flush(); // A change still waiting to be written is what the file will hold.
         try {
-            YamlConfiguration data = YamlFiles.load(file);
+            YamlConfiguration data = writer == null ? YamlFiles.load(file) : writer.read();
             ConfigurationSection section = data.getConfigurationSection("homes");
             if (section != null) for (String key : section.getKeys(false)) {
                 ConfigurationSection entry = section.getConfigurationSection(key);
@@ -235,20 +241,22 @@ public class HomeStore {
     private void write(UUID owner, Map<String, Home> homes) throws IOException {
         File file = file(owner);
         if (io != null) {
-            // Serialised here, in memory; written in the background.
-            writers.computeIfAbsent(owner, key -> new DeferredWriter(file, logger, io)).submit(homes.isEmpty() ? null : serialise(homes));
+            // Homes never change once created, so a copy of the list is all the background write needs.
+            List<Home> snapshot = List.copyOf(homes.values());
+            writers.computeIfAbsent(owner, key -> new DeferredWriter(file, logger, io))
+                    .submit(() -> snapshot.isEmpty() ? null : serialise(snapshot));
             return;
         }
         if (homes.isEmpty()) {
             java.nio.file.Files.deleteIfExists(file.toPath());
             return;
         }
-        YamlFiles.write(serialise(homes), file);
+        YamlFiles.write(serialise(homes.values()), file);
     }
 
-    private static String serialise(Map<String, Home> homes) {
+    private static String serialise(java.util.Collection<Home> homes) {
         YamlConfiguration data = new YamlConfiguration();
-        for (Home home : homes.values()) {
+        for (Home home : homes) {
             ConfigurationSection entry = data.createSection("homes." + home.key());
             entry.set("name", home.name());
             entry.set("created", home.createdAt());

@@ -58,7 +58,7 @@ public class SharedHomeIndex {
     }
 
     public synchronized void reload() {
-        writer.flush();
+        if (!writer.flush()) return; // The change in memory is newer than the file.
         byGuest.clear();
         byHome.clear();
         loaded = file.exists();
@@ -154,10 +154,18 @@ public class SharedHomeIndex {
     }
 
     private void save() {
+        // A copy of the entries is enough here; the file's text is built in the background.
+        List<Entry> snapshot = new ArrayList<>();
+        for (List<Entry> list : byGuest.values()) snapshot.addAll(list);
+        writer.submit(() -> serialise(snapshot));
+        loaded = true;
+    }
+
+    private static String serialise(List<Entry> entries) {
         YamlConfiguration data = new YamlConfiguration();
         data.createSection("shared");
         Map<String, Entry> ordered = new LinkedHashMap<>();
-        for (List<Entry> list : byGuest.values()) for (Entry entry : list) ordered.put(entry.homeKey() + ":" + entry.guest(), entry);
+        for (Entry entry : entries) ordered.put(entry.homeKey() + ":" + entry.guest(), entry);
         int i = 0;
         for (Entry entry : ordered.values()) {
             ConfigurationSection section = data.createSection("shared." + i++);
@@ -167,12 +175,16 @@ public class SharedHomeIndex {
             section.set("guest", entry.guest().toString());
             section.set("guest-name", entry.guestName());
         }
-        writer.submit(data.saveToString());
-        loaded = true;
+        return data.saveToString();
     }
 
-    /** Writes a pending change now; called when the plugin stops. */
-    public void flush() {
-        writer.flush();
+    /** Writes a pending change now; called when the plugin stops. False when the file could not be written. */
+    public boolean flush() {
+        return writer.flush();
+    }
+
+    /** Tries the file again when it could not be written; called once a minute. */
+    public void retry() {
+        writer.retry();
     }
 }

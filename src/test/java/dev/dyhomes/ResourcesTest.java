@@ -147,6 +147,53 @@ class ResourcesTest {
         assertThrows(IllegalArgumentException.class, () -> ConfigValidator.validate(staged));
     }
 
+    @Test void settingsNewIn140KeepTheOldBehaviourAndAreValidated() {
+        YamlConfiguration config = resource("config.yml");
+        for (String path : Set.of("homes.overwrite-confirm", "back.keep-after-quit", "warps.signs")) {
+            assertTrue(config.isBoolean(path), path);
+            assertFalse(config.getBoolean(path), path + " is off");
+            YamlConfiguration staged = resource("config.yml");
+            staged.set(path, "yes");
+            assertThrows(IllegalArgumentException.class, () -> ConfigValidator.validate(staged), path);
+        }
+        for (String path : Set.of("teleport.invulnerable-seconds", "lists.page-size")) {
+            assertTrue(config.isInt(path), path);
+            assertEquals(0, config.getInt(path), path + " is off");
+            for (Object bad : new Object[]{-1, 1.5, 101, "five"}) {
+                YamlConfiguration staged = resource("config.yml");
+                staged.set(path, bad);
+                assertThrows(IllegalArgumentException.class, () -> ConfigValidator.validate(staged), path + " " + bad);
+            }
+        }
+        assertTrue(config.getConfigurationSection("homes.world-limits").getKeys(false).isEmpty(), "no world limits");
+        for (Object bad : new Object[]{3, "world", java.util.Map.of("world", -1), java.util.Map.of("world", "many")}) {
+            YamlConfiguration staged = resource("config.yml");
+            staged.set("homes.world-limits", null);
+            if (bad instanceof java.util.Map<?, ?> map) staged.createSection("homes.world-limits", map);
+            else staged.set("homes.world-limits", bad);
+            assertThrows(IllegalArgumentException.class, () -> ConfigValidator.validate(staged), String.valueOf(bad));
+        }
+        YamlConfiguration staged = resource("config.yml");
+        staged.createSection("homes.world-limits", java.util.Map.of("world_nether", 1, "my.world", 0));
+        ConfigValidator.validate(staged);
+    }
+
+    /** Spigot 26.4 fails to start when a plugin command replaces a vanilla command that others redirect to. */
+    @Test void noCommandReplacesAVanillaCommand() throws Exception {
+        Set<String> vanilla = Set.of(("advancement attribute ban ban-ip banlist bossbar clear clone compute damage data datapack debug "
+                + "defaultgamemode deop dialog difficulty effect enchant execute experience fetchprofile fill fillbiome forceload function "
+                + "gamemode gamerule give help item jfr kick kill list locate loot me msg op pardon pardon-ip particle perf place playsound "
+                + "posteffect publish random recipe reload return ride rotate save-all save-off save-on say schedule scoreboard seed setblock "
+                + "setidletimeout setworldspawn spawnpoint spectate spreadplayers stop stopsound stopwatch summon swing tag team teammsg "
+                + "teleport tell tellraw test tick time title tm tp transfer trigger unpublish version w waypoint weather whitelist "
+                + "worldborder xp").split(" "));
+        org.bukkit.configuration.ConfigurationSection commands = resource("plugin.yml").getConfigurationSection("commands");
+        for (String name : commands.getKeys(false)) {
+            assertFalse(vanilla.contains(name), name);
+            for (String alias : commands.getStringList(name + ".aliases")) assertFalse(vanilla.contains(alias), alias);
+        }
+    }
+
     @Test void tpautoHasATurkishAliasAndNewPermissionsExist() throws Exception {
         YamlConfiguration plugin = resource("plugin.yml");
         assertTrue(plugin.getStringList("commands.tpauto.aliases").contains("tpotomatik"));

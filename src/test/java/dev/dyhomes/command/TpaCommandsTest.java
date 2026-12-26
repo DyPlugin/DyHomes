@@ -122,6 +122,8 @@ class TpaCommandsTest {
         run(alex, "tpa", "Sam");
         bukkit.verify(() -> Bukkit.dispatchCommand(alex, "essentials:tpa Sam"));
         assertTrue(tpa.incoming(sam.getUniqueId(), System.currentTimeMillis()).isEmpty());
+        run(alex, "tpatoggle");
+        bukkit.verify(() -> Bukkit.dispatchCommand(alex, "essentials:tptoggle")); // Its name in EssentialsX.
 
         config.set("tpa.enabled", true);
         run(alex, "tpa", "Sam");

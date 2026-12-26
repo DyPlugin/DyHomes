@@ -27,8 +27,11 @@ final class ConfigValidator {
         bounded(config, "homes.descriptions.max-length", 1, 256);
         bounded(config, "home-sharing.max-per-home", 1, 1000);
         bounded(config, "combat.block-seconds", 0, 3600);
+        bounded(config, "teleport.invulnerable-seconds", 0, 60);
+        bounded(config, "lists.page-size", 0, 100);
+        worldLimits(config);
         for (String path : Set.of("homes.rename", "warps.categories", "warps.custom-settings", "tpa.all", "tpa.auto-accept",
-                "homes.delete-confirm", "combat.players-only", "feedback.warmup-action-bar", "feedback.warmup-title"))
+                "homes.delete-confirm", "homes.overwrite-confirm", "back.keep-after-quit", "warps.signs", "combat.players-only", "feedback.warmup-action-bar", "feedback.warmup-title"))
             if (config.contains(path) && !(config.get(path) instanceof Boolean)) invalid(path, "expected true or false");
         for (String path : Set.of("feedback.particles.warmup", "feedback.particles.arrival", "feedback.sounds.countdown"))
             if (config.contains(path) && !(config.get(path) instanceof String)) invalid(path, "expected a name, or '' for none");
@@ -48,6 +51,16 @@ final class ConfigValidator {
                 invalid(key, "expected true or false");
             }
         }
+    }
+
+    /** homes.world-limits: a whole number per world name. */
+    private static void worldLimits(FileConfiguration config) {
+        String path = "homes.world-limits";
+        if (!config.contains(path)) return;
+        org.bukkit.configuration.ConfigurationSection limits = config.getConfigurationSection(path);
+        if (limits == null) invalid(path, "expected world names with a number, for example {world_nether: 1}");
+        for (String world : limits.getKeys(true))
+            if (!limits.isConfigurationSection(world)) bounded(config, path + "." + world, 0, 100000);
     }
 
     private static void price(FileConfiguration config, String path) {

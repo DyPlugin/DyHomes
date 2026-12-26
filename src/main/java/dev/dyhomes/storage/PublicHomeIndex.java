@@ -47,7 +47,7 @@ public class PublicHomeIndex {
     }
 
     public synchronized void reload() {
-        writer.flush();
+        if (!writer.flush()) return; // The change in memory is newer than the file.
         entries.clear();
         sorted = null;
         loaded = file.exists();
@@ -99,6 +99,13 @@ public class PublicHomeIndex {
         if (changed) save();
     }
 
+    /** Adds many public homes with a single write, used by the import. */
+    public synchronized void addAll(List<Entry> added) {
+        if (added.isEmpty()) return;
+        for (Entry entry : added) entries.put(entry.key(), entry);
+        save();
+    }
+
     /** Replaces the whole index, used when it is rebuilt from the homes files. */
     public synchronized void replace(List<Entry> rebuilt) {
         entries.clear();
@@ -108,21 +115,32 @@ public class PublicHomeIndex {
 
     private void save() {
         sorted = null;
+        // A copy of the entries is enough here; the file's text is built in the background.
+        List<Entry> snapshot = List.copyOf(entries.values());
+        writer.submit(() -> serialise(snapshot));
+        loaded = true;
+    }
+
+    private static String serialise(List<Entry> entries) {
         YamlConfiguration data = new YamlConfiguration();
         data.createSection("homes");
         int i = 0;
-        for (Entry entry : entries.values()) {
+        for (Entry entry : entries) {
             ConfigurationSection section = data.createSection("homes." + i++);
             section.set("owner", entry.owner().toString());
             section.set("owner-name", entry.ownerName());
             section.set("home", entry.home());
         }
-        writer.submit(data.saveToString());
-        loaded = true;
+        return data.saveToString();
     }
 
-    /** Writes a pending change now; called when the plugin stops. */
-    public void flush() {
-        writer.flush();
+    /** Writes a pending change now; called when the plugin stops. False when the file could not be written. */
+    public boolean flush() {
+        return writer.flush();
+    }
+
+    /** Tries the file again when it could not be written; called once a minute. */
+    public void retry() {
+        writer.retry();
     }
 }

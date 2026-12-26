@@ -31,13 +31,27 @@ public class Scheduler {
 
     /** Runs on the thread that owns the entity; on Folia nothing runs if the entity is gone. */
     public Task runLater(Entity entity, Runnable task, long ticks) {
-        if (FOLIA) return FoliaBridge.entity(plugin, entity, task, Math.max(1L, ticks));
+        if (FOLIA) return FoliaBridge.entity(plugin, entity, task, null, Math.max(1L, ticks));
         BukkitTask handle = plugin.getServer().getScheduler().runTaskLater(plugin, task, Math.max(0L, ticks));
         return handle::cancel;
     }
 
     public Task run(Entity entity, Runnable task) {
         return runLater(entity, task, 1L);
+    }
+
+    /**
+     * Like {@link #run(Entity, Runnable)}, with {@code gone} run instead when the task can no longer run: on Folia
+     * because the entity left, elsewhere because the plugin is stopping.
+     */
+    public Task run(Entity entity, Runnable task, Runnable gone) {
+        if (FOLIA) return FoliaBridge.entity(plugin, entity, task, gone, 1L);
+        try {
+            return run(entity, task);
+        } catch (RuntimeException stopping) {
+            gone.run();
+            return () -> { };
+        }
     }
 
     /** Runs on the thread that owns the location; used to read blocks at a destination. */
@@ -109,8 +123,10 @@ public class Scheduler {
 
     /** Only loaded on Folia, so Spigot never links these classes. */
     private static final class FoliaBridge {
-        static Task entity(Plugin plugin, Entity entity, Runnable task, long ticks) {
-            var handle = entity.getScheduler().runDelayed(plugin, scheduled -> task.run(), null, ticks);
+        /** {@code gone} runs when the entity is removed before the task could run, or already was; null for nothing. */
+        static Task entity(Plugin plugin, Entity entity, Runnable task, Runnable gone, long ticks) {
+            var handle = entity.getScheduler().runDelayed(plugin, scheduled -> task.run(), gone, ticks);
+            if (handle == null && gone != null) gone.run();
             return () -> { if (handle != null) handle.cancel(); };
         }
 

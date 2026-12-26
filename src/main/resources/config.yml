@@ -17,6 +17,9 @@ homes:
   default-limit: 3
   # Worlds where /sethome is not allowed, for example [world_nether, events]. Existing homes there still work.
   disabled-worlds: []
+  # The most homes a player may have in a world, for example {world_nether: 1, events: 0}. Worlds that are not listed
+  # only count towards the limit above. dyhomes.bypass.worlds skips it.
+  world-limits: {}
   # /renamehome <old> <new>. Public and shared homes stay public and shared.
   rename: true
   descriptions:
@@ -26,6 +29,9 @@ homes:
     max-length: 64
   # /delhome asks first: the home is only deleted after a click on [Delete] or /delhome <name> confirm.
   delete-confirm: false
+  # /sethome asks first when a home with that name exists: it only moves after a click on [Move] or
+  # /sethome <name> confirm.
+  overwrite-confirm: false
 
 home-sharing:
   # /homeinvite <player> <home> shares one home with one player, who then uses /home <owner>:<home>.
@@ -41,10 +47,12 @@ public-homes:
   max-per-player: 3
 
 back:
-  # /back returns to where a player last teleported from or died. Remembered until they leave.
+  # /back returns to where a player last teleported from or died. Remembered until they leave, or see keep-after-quit.
   enabled: true
   on-teleport: true
   on-death: true
+  # Also remember the position when the player leaves or the server restarts, in back/<uuid>.yml.
+  keep-after-quit: false
   # Worlds where positions are not remembered, for example [events].
   disabled-worlds: []
 
@@ -55,6 +63,13 @@ warps:
   categories: true
   # Apply the optional 'price' and 'permission' of a warp in warps.yml. The price replaces economy.prices.warp for that warp.
   custom-settings: true
+  # Signs with [Warp] on the first line and a warp name on the second: a right click works like /warp <name>.
+  # Writing one needs dyhomes.warpsign; sneak while clicking to edit it.
+  signs: false
+
+lists:
+  # Names per page in /homes, /phomes and /warps, 1-100, for example /homes 2. 0 shows every name at once.
+  page-size: 0
 
 spawn:
   # Teleport new players to the spawn set with /setspawn.
@@ -84,6 +99,9 @@ teleport:
   # Worlds players cannot teleport out of with /home, /warp, /spawn, /back or /tpa, for example [arena].
   # dyhomes.bypass.worlds skips it.
   blocked-worlds: []
+  # Seconds without damage after arriving with one of these commands, 0-60; 0 turns this off. Attacking ends it.
+  # The void and /kill still work.
+  invulnerable-seconds: 0
 
 combat:
   # Seconds after a fight during which a player cannot teleport; 0 turns this off. Both the player who was hit and
@@ -165,7 +183,8 @@ feedback:
     pitch: 1.0
   particles:
     # Particles around the player while waiting and where they arrive. Particle names such as portal,
-    # reverse_portal, happy_villager or end_rod; empty shows none.
+    # reverse_portal, happy_villager or end_rod; empty shows none. Particles that need a colour or a block
+    # (dust, block, item...) cannot be used here.
     enabled: true
     warmup: portal
     arrival: reverse_portal

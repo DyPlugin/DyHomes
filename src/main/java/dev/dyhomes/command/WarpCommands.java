@@ -20,7 +20,8 @@ import java.util.Map;
 
 /**
  * /warp, /warps [category], /setwarp &lt;name&gt; [category] and /delwarp. With warps.per-warp-permission each warp needs
- * dyhomes.warp.&lt;name&gt;; a warp's own permission and price in warps.yml apply with warps.custom-settings.
+ * dyhomes.warp.&lt;name&gt;; a warp's own permission and price in warps.yml apply with warps.custom-settings. Warp signs
+ * use {@link #visit(Player, String, boolean)} too, so the same rules apply to them.
  */
 public class WarpCommands implements CommandExecutor, TabCompleter {
     private final DyHomes plugin;
@@ -39,10 +40,10 @@ public class WarpCommands implements CommandExecutor, TabCompleter {
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
         switch (command.getName()) {
             case "warp" -> {
-                if (args.length == 0) list(sender, null);
+                if (args.length == 0) list(sender, args);
                 else warp(sender, args);
             }
-            case "warps" -> list(sender, args.length == 0 ? null : args[0]);
+            case "warps" -> list(sender, args);
             case "setwarp" -> set(sender, args);
             case "delwarp" -> delete(sender, args);
             default -> { return false; }
@@ -55,46 +56,59 @@ public class WarpCommands implements CommandExecutor, TabCompleter {
             messages.send(sender, "general.player-only");
             return;
         }
-        if (!sender.hasPermission("dyhomes.warp")) {
-            messages.send(sender, "general.no-permission");
+        visit(player, args[0], Commands.force(args, 1));
+    }
+
+    /** Sends a player to a warp with every rule of /warp: permission, price, cooldown, warmup and safety check. */
+    public void visit(Player player, String name, boolean force) {
+        if (!player.hasPermission("dyhomes.warp")) {
+            messages.send(player, "general.no-permission");
             return;
         }
-        Warp warp = warps.warp(args[0]).filter(found -> canUse(sender, found)).orElse(null);
+        Warp warp = warps.warp(name).filter(found -> canUse(player, found)).orElse(null);
         if (warp == null) {
-            messages.send(sender, "warps.not-found", Map.of("{name}", args[0]));
+            messages.send(player, "warps.not-found", Map.of("{name}", name));
             return;
         }
-        String forceCommand = messages.get(sender, "commands.warp") + " " + warp.name() + " " + messages.get(sender, "words.force");
+        String forceCommand = messages.get(player, "commands.warp") + " " + warp.name() + " " + messages.get(player, "words.force");
         if (customSettings() && warp.price() != null) {
-            teleports.request(player, TeleportKind.WARP, warp.name(), warp.location().toLocation(), forceCommand, Commands.force(args, 1),
-                    null, warp.price());
+            teleports.request(player, TeleportKind.WARP, warp.name(), warp.location().toLocation(), forceCommand, force, null, warp.price());
         } else {
-            teleports.request(player, TeleportKind.WARP, warp.name(), warp.location().toLocation(), forceCommand, Commands.force(args, 1));
+            teleports.request(player, TeleportKind.WARP, warp.name(), warp.location().toLocation(), forceCommand, force);
         }
     }
 
     /**
      * /warps lists the warps. With warps.categories and warps that have a category, it shows the categories
-     * (clickable) and the warps without one; /warps &lt;category&gt; lists one category.
+     * (clickable) and the warps without one; /warps &lt;category&gt; lists one category. With lists.page-size, a number at
+     * the end chooses the page; a category whose name is that number still wins.
      */
-    private void list(CommandSender sender, String category) {
+    private void list(CommandSender sender, String[] args) {
         if (!sender.hasPermission("dyhomes.warp")) {
             messages.send(sender, "general.no-permission");
             return;
         }
         List<Warp> usable = warps.warps().stream().filter(warp -> canUse(sender, warp)).toList();
         String warpCommand = messages.get(sender, "commands.warp") + " ";
+        String pages = messages.get(sender, "commands.warps") + " ";
         boolean categories = plugin.getConfig().getBoolean("warps.categories", true) && usable.stream().anyMatch(warp -> warp.category() != null);
+        String category = args.length == 0 ? null : args[0];
+        String key = category == null ? "" : Names.key(category);
+        int pageSize = Commands.pageSize(plugin, sender);
+        int wanted = Commands.pageNumber(pageSize, args, 0);
+        if (wanted > 0 && categories && usable.stream().anyMatch(warp -> key.equals(warp.categoryKey()))) wanted = 0;
+        if (wanted > 0) category = null;
+        else wanted = Commands.pageNumber(pageSize, args, 1);
         if (category != null && categories) {
-            String key = Names.key(category);
             List<Warp> inCategory = usable.stream().filter(warp -> key.equals(warp.categoryKey())).toList();
             if (inCategory.isEmpty()) {
                 messages.send(sender, "warps.category-not-found", Map.of("{category}", category));
                 return;
             }
+            Commands.Page<Warp> page = Commands.Page.of(inCategory, pageSize, wanted);
             Commands.sendNames(sender, messages, "warps.category-list", Map.of("{category}", inCategory.get(0).category(),
-                    "{count}", String.valueOf(inCategory.size())), inCategory.stream().map(Warp::name).toList(), warpCommand, List.of(),
-                    details(sender, inCategory, false));
+                    "{count}", String.valueOf(inCategory.size())), names(page), warpCommand, List.of(), details(sender, page.items(), false));
+            Commands.pageFooter(sender, messages, page, pages + inCategory.get(0).category() + " ");
             return;
         }
         if (usable.isEmpty()) {
@@ -102,19 +116,27 @@ public class WarpCommands implements CommandExecutor, TabCompleter {
             return;
         }
         if (!categories) {
+            Commands.Page<Warp> page = Commands.Page.of(usable, pageSize, wanted);
             Commands.sendNames(sender, messages, "warps.list", Map.of("{count}", String.valueOf(usable.size())),
-                    usable.stream().map(Warp::name).toList(), warpCommand, List.of(), details(sender, usable, true));
+                    names(page), warpCommand, List.of(), details(sender, page.items(), true));
+            Commands.pageFooter(sender, messages, page, pages);
             return;
         }
+        List<Warp> other = usable.stream().filter(warp -> warp.category() == null).toList();
+        Commands.Page<Warp> page = Commands.Page.of(other, pageSize, wanted);
         Map<String, String> found = new java.util.TreeMap<>();
         for (Warp warp : usable) if (warp.category() != null) found.putIfAbsent(warp.categoryKey(), warp.category());
         List<String> names = List.copyOf(found.values());
-        Commands.sendNames(sender, messages, "warps.categories", Map.of("{count}", String.valueOf(names.size())), names,
-                messages.get(sender, "commands.warps") + " ");
-        List<String> other = usable.stream().filter(warp -> warp.category() == null).map(Warp::name).toList();
-        if (!other.isEmpty())
-            Commands.sendNames(sender, messages, "warps.uncategorized", Map.of("{count}", String.valueOf(other.size())), other, warpCommand,
-                    List.of(), details(sender, usable, false));
+        if (page.number() == 1)
+            Commands.sendNames(sender, messages, "warps.categories", Map.of("{count}", String.valueOf(names.size())), names, pages);
+        if (other.isEmpty()) return;
+        Commands.sendNames(sender, messages, "warps.uncategorized", Map.of("{count}", String.valueOf(other.size())), names(page), warpCommand,
+                List.of(), details(sender, page.items(), false));
+        Commands.pageFooter(sender, messages, page, pages);
+    }
+
+    private static List<String> names(Commands.Page<Warp> page) {
+        return page.items().stream().map(Warp::name).toList();
     }
 
     /** Hover lines for a warp in a list: its category (when the list mixes them), price and where it is. */

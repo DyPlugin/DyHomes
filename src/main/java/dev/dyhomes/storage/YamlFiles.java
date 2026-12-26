@@ -4,12 +4,16 @@ import org.bukkit.configuration.file.YamlConfiguration;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 
-/** Atomic YAML writes: a crash or full disk leaves either the old file or the new one, never half of it. */
+/** Atomic YAML writes: a crash, power cut or full disk leaves either the old file or the new one, never half of it. */
 public final class YamlFiles {
     private YamlFiles() {
     }
@@ -20,11 +24,23 @@ public final class YamlFiles {
 
     /** Writes already serialised YAML atomically. */
     public static void write(String content, File file) throws IOException {
+        write(content, file, false);
+    }
+
+    /** {@code force} waits until the new text is on the disk. */
+    public static void write(String content, File file, boolean force) throws IOException {
         File parent = file.getParentFile();
         if (parent != null && !parent.exists() && !parent.mkdirs() && !parent.exists())
             throw new IOException("Could not create " + parent);
         Path temporary = file.toPath().resolveSibling(file.getName() + ".tmp");
-        Files.writeString(temporary, content, java.nio.charset.StandardCharsets.UTF_8);
+        try (FileChannel channel = FileChannel.open(temporary, StandardOpenOption.CREATE, StandardOpenOption.WRITE,
+                StandardOpenOption.TRUNCATE_EXISTING)) {
+            ByteBuffer bytes = ByteBuffer.wrap(content.getBytes(StandardCharsets.UTF_8));
+            while (bytes.hasRemaining()) channel.write(bytes);
+            // On disk before the old file is replaced; a power cut could otherwise leave an empty file behind. This waits
+            // for the disk, so it is only done in the background.
+            if (force) channel.force(true);
+        }
         try {
             Files.move(temporary, file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } catch (AtomicMoveNotSupportedException exception) {

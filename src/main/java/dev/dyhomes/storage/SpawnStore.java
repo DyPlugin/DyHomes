@@ -33,13 +33,18 @@ public class SpawnStore {
         reload();
     }
 
-    /** Writes a pending change now; called when the plugin stops. */
-    public void flush() {
-        if (writer != null) writer.flush();
+    /** Writes a pending change now; called when the plugin stops. False when the file could not be written. */
+    public boolean flush() {
+        return writer == null || writer.flush();
+    }
+
+    /** Tries the file again when it could not be written; called once a minute. */
+    public void retry() {
+        if (writer != null) writer.retry();
     }
 
     public synchronized void reload() {
-        flush();
+        if (!flush()) return; // The change in memory is newer than the file.
         try {
             YamlConfiguration data = YamlFiles.load(file);
             spawn = SavedLocation.read(data.getConfigurationSection("spawn"));
@@ -88,11 +93,17 @@ public class SpawnStore {
     }
 
     private void write(SavedLocation global, Map<String, SavedLocation> perWorld) throws IOException {
+        // The locations never change and callers hand over a new map, so the text can be built in the background.
+        Map<String, SavedLocation> snapshot = new TreeMap<>(perWorld);
+        if (writer != null) writer.submit(() -> serialise(global, snapshot));
+        else YamlFiles.write(serialise(global, snapshot), file);
+    }
+
+    private static String serialise(SavedLocation global, Map<String, SavedLocation> perWorld) {
         YamlConfiguration data = new YamlConfiguration();
         if (global != null) global.write(data.createSection("spawn"));
-        for (Map.Entry<String, SavedLocation> entry : new TreeMap<>(perWorld).entrySet())
+        for (Map.Entry<String, SavedLocation> entry : perWorld.entrySet())
             entry.getValue().write(data.createSection("worlds." + entry.getKey().replace('.', '_'))); // The world name is inside.
-        if (writer != null) writer.submit(data.saveToString());
-        else YamlFiles.save(data, file);
+        return data.saveToString();
     }
 }

@@ -4,15 +4,20 @@ import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
+import dev.dyhomes.storage.BackStore;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.io.File;
 import java.util.List;
 import java.util.UUID;
+import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class BackServiceTest {
+    @TempDir File folder;
     private final YamlConfiguration config = new YamlConfiguration();
     private final BackService back = new BackService(() -> config);
     private final Player player = mock(Player.class);
@@ -53,5 +58,30 @@ class BackServiceTest {
         assertNotNull(back.last(id));
         back.forget(id);
         assertNull(back.last(id));
+    }
+
+    @Test void positionsAreOnlyKeptAfterLeavingWhenAsked() {
+        BackStore store = new BackStore(folder, Logger.getLogger("test"), null);
+        BackService keeping = new BackService(() -> config, store);
+        Location start = new Location(world, 10, 64, 20);
+        keeping.died(player, start);
+        keeping.quit(id);
+        keeping.preload(id);
+        assertNull(keeping.last(id), "off by default");
+        assertFalse(new File(folder, "back").exists());
+
+        config.set("back.keep-after-quit", true);
+        keeping.reload();
+        keeping.died(player, start);
+        keeping.quit(id);
+        assertNull(keeping.last(id), "not in memory while the player is away");
+        keeping.preload(id);
+        assertEquals(10, keeping.last(id).x());
+        keeping.died(player, new Location(world, 30, 64, 20));
+        keeping.saveAll(); // The server stops before anyone quits.
+        BackService restarted = new BackService(() -> config, new BackStore(folder, Logger.getLogger("test"), null));
+        restarted.preload(id);
+        assertEquals(30, restarted.last(id).x(), "kept over a restart");
+        restarted.preload(UUID.randomUUID());
     }
 }

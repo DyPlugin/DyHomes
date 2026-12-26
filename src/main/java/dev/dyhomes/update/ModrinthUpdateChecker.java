@@ -66,7 +66,7 @@ public class ModrinthUpdateChecker {
     private void check() {
         if (!checking.compareAndSet(false, true)) return;
         String current = plugin.getDescription().getVersion();
-        String game = plugin.getServer().getBukkitVersion().split("-", 2)[0];
+        String game = gameVersion(plugin.getServer().getBukkitVersion());
         String name = plugin.getServer().getName().toLowerCase(java.util.Locale.ROOT);
         String loader = name.contains("folia") ? "folia" : name.contains("purpur") ? "purpur" : name.contains("paper") ? "paper"
                 : name.contains("spigot") ? "spigot" : "bukkit";
@@ -88,6 +88,14 @@ public class ModrinthUpdateChecker {
             } finally { checking.set(false); }
         });
     }
+
+    /** "1.20.4-R0.1-SNAPSHOT" is 1.20.4; since 26.1 Paper adds its build: "26.4.1.build.90-beta" is 26.4.1. */
+    static String gameVersion(String bukkitVersion) {
+        java.util.regex.Matcher matcher = GAME_VERSION.matcher(bukkitVersion == null ? "" : bukkitVersion);
+        return matcher.find() ? matcher.group() : String.valueOf(bukkitVersion).split("-", 2)[0];
+    }
+
+    private static final java.util.regex.Pattern GAME_VERSION = java.util.regex.Pattern.compile("^\\d+(?:\\.\\d+){1,2}");
 
     private Optional<Release> fetchLatestVersion(String game, String loader) throws Exception {
         String encodedProject = URLEncoder.encode(PROJECT_SLUG, StandardCharsets.UTF_8);

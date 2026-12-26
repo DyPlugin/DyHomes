@@ -115,13 +115,13 @@ class StorageFeaturesTest {
         Executor later = queued::add;
         File file = new File(folder, "players.yml");
         DeferredWriter writer = new DeferredWriter(file, logger, later);
-        writer.submit("a: 1\n");
-        writer.submit("a: 2\n");
+        writer.submit(() -> "a: 1\n");
+        writer.submit(() -> "a: 2\n");
         assertFalse(file.exists(), "nothing is written on the calling thread");
         assertEquals(1, queued.size(), "quick changes share one write");
         queued.get(0).run();
         assertEquals("a: 2\n", Files.readString(file.toPath()));
-        writer.submit("a: 3\n");
+        writer.submit(() -> "a: 3\n");
         writer.flush();
         assertEquals("a: 3\n", Files.readString(file.toPath()));
         queued.get(1).run();

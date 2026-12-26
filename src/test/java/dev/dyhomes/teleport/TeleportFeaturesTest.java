@@ -58,6 +58,10 @@ class TeleportFeaturesTest {
             call.<Runnable>getArgument(1).run();
             return null;
         });
+        when(scheduler.run(any(), any(), any())).thenAnswer(call -> {
+            call.<Runnable>getArgument(1).run();
+            return null;
+        });
         when(scheduler.runLater(any(), any(), anyLong())).thenReturn(mock(Scheduler.Task.class));
         when(scheduler.teleport(any(), any())).thenReturn(CompletableFuture.completedFuture(true));
         config.set("safety.enabled", false);
@@ -137,5 +141,69 @@ class TeleportFeaturesTest {
         assertEquals(Particle.REVERSE_PORTAL, TeleportService.particle(" Reverse_Portal "));
         assertNull(TeleportService.particle("no_such_particle"));
         assertNull(TeleportService.particle(""));
+    }
+
+    /** Minecraft 1.20.5 renamed many particles; the tests run with the older names. */
+    @Test void particleNamesOfOtherMinecraftVersionsWork() {
+        assertEquals("VILLAGER_HAPPY", TeleportService.particle("happy_villager").name());
+        assertEquals("VILLAGER_HAPPY", TeleportService.particle("minecraft:happy_villager").name());
+        assertEquals("VILLAGER_HAPPY", TeleportService.particle("villager_happy").name());
+        assertEquals("ENCHANTMENT_TABLE", TeleportService.particle("enchant").name());
+    }
+
+    @Test void aParticleThatNeedsDataIsNotUsed() {
+        config.set("feedback.particles.enabled", true);
+        config.set("feedback.particles.arrival", "redstone");
+        service.reload();
+        service.request(player, TeleportKind.WARP, "shop", destination, null, false);
+        verify(scheduler).teleport(player, destination);
+        verify(world, never()).spawnParticle(eq(Particle.REDSTONE), any(Location.class), anyInt(), anyDouble(), anyDouble(), anyDouble(), anyDouble());
+    }
+
+    /** 1.3.0 checked combat only when the command was typed, so a waiting player could hit someone and still leave. */
+    @Test void aFightDuringTheWarmupStopsTheTeleport() {
+        config.set("warmup.seconds", 3);
+        config.set("combat.block-seconds", 10);
+        service.reload();
+        service.request(player, TeleportKind.HOME, "base", destination, null, false);
+        ArgumentCaptor<Runnable> end = ArgumentCaptor.forClass(Runnable.class);
+        verify(scheduler).runLater(eq(player), end.capture(), anyLong());
+        service.tagCombat(player);
+        end.getValue().run();
+        verify(messages).send(eq(player), eq("teleport.combat"), anyMap());
+        verify(scheduler, never()).teleport(any(), any());
+        verify(economy, never()).withdraw(any(), anyDouble());
+    }
+
+    @Test void arrivingPlayersAreProtectedForTheSetSeconds() {
+        service.request(player, TeleportKind.WARP, "shop", destination, null, false);
+        assertFalse(service.anyProtected(), "off by default");
+        config.set("teleport.invulnerable-seconds", 5);
+        service.reload();
+        service.request(player, TeleportKind.WARP, "shop", destination, null, false);
+        assertTrue(service.isProtected(player));
+        verify(messages).send(eq(player), eq("teleport.protected"), eq(java.util.Map.of("{seconds}", "5")));
+        service.endProtection(player);
+        service.endProtection(player);
+        assertFalse(service.isProtected(player));
+        verify(messages, times(1)).send(player, "teleport.protection-ended");
+        service.request(player, TeleportKind.WARP, "shop", destination, null, false);
+        service.forget(player);
+        assertFalse(service.anyProtected(), "nothing is kept for players who left");
+    }
+
+    /** Folia drops the entity task when the player leaves; 1.3.0 then kept the money of a teleport that failed. */
+    @Test void aFailedTeleportIsRefundedWhenThePlayerLeft() {
+        EconomyService.Withdrawal payment = mock(EconomyService.Withdrawal.class);
+        when(economy.withdraw(any(), anyDouble())).thenReturn(payment);
+        doAnswer(call -> {
+            call.<Runnable>getArgument(2).run();
+            return null;
+        }).when(scheduler).run(any(), any(), any());
+        service.request(player, TeleportKind.WARP, "shop", destination, null, false);
+        verify(payment, never()).refund();
+        when(scheduler.teleport(any(), any())).thenReturn(CompletableFuture.completedFuture(false));
+        service.request(player, TeleportKind.WARP, "shop", destination, null, false);
+        verify(payment).refund();
     }
 }

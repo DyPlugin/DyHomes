@@ -18,11 +18,11 @@ commands:
     aliases: [ev, h]
   homes:
     description: List your homes
-    usage: /<command>
+    usage: /<command> [page]
     aliases: [evler, evlerim]
   sethome:
     description: Set a home where you stand
-    usage: /<command> [name]
+    usage: /<command> [name] [confirm]
     aliases: [evayarla, evkur, createhome]
   delhome:
     description: Delete one of your homes
@@ -54,7 +54,7 @@ commands:
     aliases: [acikev]
   phomes:
     description: List public homes
-    usage: /<command> [player]
+    usage: /<command> [player] [page]
     aliases: [acikevler]
   back:
     description: Return to where you last teleported from or died
@@ -65,7 +65,7 @@ commands:
     usage: /<command> [name]
   warps:
     description: List the warps or one category
-    usage: /<command> [category]
+    usage: /<command> [category] [page]
     aliases: [warplar]
   setwarp:
     description: Create or move a warp
@@ -174,6 +174,9 @@ permissions:
   dyhomes.setwarp:
     description: Create and move warps.
     default: op
+  dyhomes.warpsign:
+    description: Write [Warp] signs (warps.signs) and edit them while sneaking.
+    default: op
   dyhomes.delwarp:
     description: Delete warps.
     default: op
@@ -202,5 +205,5 @@ permissions:
     description: Set and use homes in any DyClaim claim.
     default: op
   dyhomes.bypass.worlds:
-    description: Set homes in worlds listed in homes.disabled-worlds and teleport out of worlds in teleport.blocked-worlds.
+    description: Set homes in worlds listed in homes.disabled-worlds, without homes.world-limits, and teleport out of worlds in teleport.blocked-worlds.
     default: op

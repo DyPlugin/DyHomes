@@ -42,13 +42,18 @@ public class WarpStore {
         reload();
     }
 
-    /** Writes a pending change now; called when the plugin stops. */
-    public void flush() {
-        if (writer != null) writer.flush();
+    /** Writes a pending change now; called when the plugin stops. False when the file could not be written. */
+    public boolean flush() {
+        return writer == null || writer.flush();
+    }
+
+    /** Tries the file again when it could not be written; called once a minute. */
+    public void retry() {
+        if (writer != null) writer.retry();
     }
 
     public synchronized void reload() {
-        flush();
+        if (!flush()) return; // The change in memory is newer than the file.
         sorted = null;
         Map<String, Warp> loaded = new LinkedHashMap<>();
         try {
@@ -137,9 +142,16 @@ public class WarpStore {
 
     private void write() throws IOException {
         sorted = null;
+        // Warps never change once created, so a copy of the list is all the background write needs.
+        List<Warp> snapshot = List.copyOf(warps.values());
+        if (writer != null) writer.submit(() -> serialise(snapshot));
+        else YamlFiles.write(serialise(snapshot), file);
+    }
+
+    private static String serialise(List<Warp> warps) {
         YamlConfiguration data = new YamlConfiguration();
         data.createSection("warps");
-        for (Warp warp : warps.values()) {
+        for (Warp warp : warps) {
             ConfigurationSection entry = data.createSection("warps." + warp.key());
             entry.set("name", warp.name());
             entry.set("creator", warp.creator() == null ? null : warp.creator().toString());
@@ -149,7 +161,6 @@ public class WarpStore {
             entry.set("permission", warp.permission());
             warp.location().write(entry);
         }
-        if (writer != null) writer.submit(data.saveToString());
-        else YamlFiles.save(data, file);
+        return data.saveToString();
     }
 }

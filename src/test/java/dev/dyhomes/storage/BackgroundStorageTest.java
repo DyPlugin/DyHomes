@@ -110,10 +110,10 @@ class BackgroundStorageTest {
     @Test void aNullTextDeletesTheFile() throws Exception {
         File file = new File(folder, "x.yml");
         DeferredWriter writer = new DeferredWriter(file, Logger.getLogger("test"), io);
-        writer.submit("a: 1\n");
+        writer.submit(() -> "a: 1\n");
         writer.flush();
         assertTrue(file.exists());
-        writer.submit(null);
+        writer.submit(() -> null);
         runQueued();
         assertFalse(file.exists());
     }

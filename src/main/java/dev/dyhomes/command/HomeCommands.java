@@ -173,7 +173,13 @@ public class HomeCommands implements CommandExecutor, TabCompleter {
         }
         UUID owner;
         String prefix = messages.get(sender, "commands.home") + " ";
+        String pages = messages.get(sender, "commands.homes") + " ";
         String ownerName;
+        // With lists.page-size, "/homes 2" is the second page of the sender's own homes.
+        int pageSize = Commands.pageSize(plugin, sender);
+        int wanted = Commands.pageNumber(pageSize, args, 0);
+        if (wanted > 0) args = new String[0];
+        else wanted = Commands.pageNumber(pageSize, args, 1);
         if (args.length > 0) {
             if (!sender.hasPermission("dyhomes.admin.others")) {
                 messages.send(sender, "general.no-permission");
@@ -187,6 +193,7 @@ public class HomeCommands implements CommandExecutor, TabCompleter {
             owner = found.getUniqueId();
             ownerName = found.getName() == null ? args[0] : found.getName();
             prefix = messages.get(sender, "commands.home") + " " + ownerName + ":";
+            pages += ownerName + " ";
         } else if (sender instanceof Player player) {
             owner = player.getUniqueId();
             ownerName = player.getName();
@@ -206,10 +213,12 @@ public class HomeCommands implements CommandExecutor, TabCompleter {
         values.put("{limit}", args.length == 0 && sender instanceof Player player ? limitText(sender, ranks.homeLimit(player)) : "?");
         Map<String, Home> byName = new HashMap<>();
         for (Home home : owned) byName.put(home.name(), home);
+        Commands.Page<Home> page = Commands.Page.of(owned, pageSize, wanted);
         Commands.sendNames(sender, messages, args.length > 0 ? "homes.list-other" : "homes.list", values,
-                owned.stream().map(Home::name).toList(), prefix, owned.stream().filter(Home::publicHome).map(Home::name).toList(),
-                name -> details(sender, byName.get(name)));
-        if (args.length == 0) listShared(sender, owner);
+                page.items().stream().map(Home::name).toList(), prefix,
+                page.items().stream().filter(Home::publicHome).map(Home::name).toList(), name -> details(sender, byName.get(name)));
+        Commands.pageFooter(sender, messages, page, pages);
+        if (args.length == 0 && page.number() == 1) listShared(sender, owner);
     }
 
     /** Hover lines for a home in /homes: its description, where it is, whether it is public and who it is shared with. */
@@ -481,9 +490,23 @@ public class HomeCommands implements CommandExecutor, TabCompleter {
             messages.send(sender, "homes.limit", Map.of("{limit}", limitText(sender, limit)));
             return;
         }
+        String world = player.getWorld().getName();
+        int worldLimit = worldLimit(world);
+        if (worldLimit != RankRules.UNLIMITED && !inWorld(previous, world) && !player.hasPermission("dyhomes.bypass.worlds")
+                && homes.homes(owner).stream().filter(home -> inWorld(home, world)).count() >= worldLimit) {
+            messages.send(sender, "homes.world-limit", Map.of("{limit}", String.valueOf(worldLimit), "{world}", world));
+            return;
+        }
         ClaimAccess.Result access = claims.canSet(player, player.getLocation());
         if (access != ClaimAccess.Result.ALLOWED) {
             messages.send(sender, access == ClaimAccess.Result.DENIED ? "homes.claim-denied" : "teleport.claim-unavailable");
+            return;
+        }
+        if (previous != null && plugin.getConfig().getBoolean("homes.overwrite-confirm", false) && !confirmed(sender, args, 1)) {
+            // homes.overwrite-confirm: the home stays where it is until the command is repeated with the confirm word.
+            String confirm = messages.get(sender, "commands.sethome") + " " + previous.name() + " " + messages.get(sender, "words.confirm");
+            messages.send(sender, "homes.overwrite-confirm", Map.of("{name}", previous.name(), "{command}", confirm));
+            Commands.button(sender, messages, "homes.overwrite-button", "homes.confirm-hover", confirm, "homes.overwrite-hint");
             return;
         }
         Home home = previous == null ? new Home(owner, name, SavedLocation.of(player.getLocation()), System.currentTimeMillis())
@@ -515,6 +538,19 @@ public class HomeCommands implements CommandExecutor, TabCompleter {
         }
         messages.send(sender, previous == null ? "homes.set" : "homes.moved", values);
         if (payment.amount() > 0) messages.send(sender, "teleport.charged", Map.of("{cost}", economy.format(payment.amount())));
+    }
+
+    private static boolean inWorld(Home home, String world) {
+        return home != null && home.location().world().equalsIgnoreCase(world);
+    }
+
+    /** The most homes a player may have in a world (homes.world-limits), or UNLIMITED. World names ignore case. */
+    private int worldLimit(String world) {
+        org.bukkit.configuration.ConfigurationSection limits = plugin.getConfig().getConfigurationSection("homes.world-limits");
+        if (limits == null) return RankRules.UNLIMITED;
+        // getKeys(true): YAML paths split a world name with a dot into sections.
+        for (String name : limits.getKeys(true)) if (name.equalsIgnoreCase(world) && limits.isInt(name)) return Math.max(0, limits.getInt(name));
+        return RankRules.UNLIMITED;
     }
 
     private void delete(CommandSender sender, String[] args) {
@@ -652,7 +688,9 @@ public class HomeCommands implements CommandExecutor, TabCompleter {
             return;
         }
         if (matches.size() > 1) {
-            sendPublic(sender, matches, "public.choose", Map.of("{name}", args[0]));
+            int pageSize = Commands.pageSize(plugin, sender);
+            sendPublic(sender, Commands.Page.of(matches, pageSize, Commands.pageNumber(pageSize, args, 1)), "public.choose",
+                    Map.of("{name}", args[0]), messages.get(sender, "commands.phome") + " " + args[0] + " ");
             return;
         }
         PublicHomeIndex.Entry entry = matches.get(0);
@@ -671,7 +709,7 @@ public class HomeCommands implements CommandExecutor, TabCompleter {
         });
     }
 
-    /** /phomes [player] lists every public home, or one player's. */
+    /** /phomes [player] [page] lists every public home, or one player's; pages exist with lists.page-size. */
     private void listPublic(CommandSender sender, String[] args) {
         if (!sender.hasPermission("dyhomes.phome")) {
             messages.send(sender, "general.no-permission");
@@ -682,18 +720,27 @@ public class HomeCommands implements CommandExecutor, TabCompleter {
             return;
         }
         List<PublicHomeIndex.Entry> entries = publicHomes.entries();
-        if (args.length > 0) entries = entries.stream().filter(entry -> entry.ownerName().equalsIgnoreCase(args[0])).toList();
+        int pageSize = Commands.pageSize(plugin, sender);
+        int wanted = Commands.pageNumber(pageSize, args, 0);
+        String pages = messages.get(sender, "commands.phomes") + " ";
+        if (args.length > 0 && wanted == 0) {
+            wanted = Commands.pageNumber(pageSize, args, 1);
+            pages += args[0] + " ";
+            entries = entries.stream().filter(entry -> entry.ownerName().equalsIgnoreCase(args[0])).toList();
+        }
         if (entries.isEmpty()) {
             messages.send(sender, "public.none");
             return;
         }
-        sendPublic(sender, entries, "public.list", Map.of("{count}", String.valueOf(entries.size())));
+        sendPublic(sender, Commands.Page.of(entries, pageSize, wanted), "public.list", Map.of("{count}", String.valueOf(entries.size())), pages);
     }
 
-    private void sendPublic(CommandSender sender, List<PublicHomeIndex.Entry> entries, String header, Map<String, String> values) {
+    private void sendPublic(CommandSender sender, Commands.Page<PublicHomeIndex.Entry> page, String header, Map<String, String> values,
+                            String pages) {
         Commands.sendNames(sender, messages, header, values,
-                entries.stream().map(entry -> entry.ownerName() + ":" + entry.home()).toList(),
+                page.items().stream().map(entry -> entry.ownerName() + ":" + entry.home()).toList(),
                 messages.get(sender, "commands.phome") + " ", List.of());
+        Commands.pageFooter(sender, messages, page, pages);
     }
 
     /** "player:home" exactly; otherwise every public home with that name, or else every public home of that player. */
@@ -754,7 +801,7 @@ public class HomeCommands implements CommandExecutor, TabCompleter {
         if (args.length == 1 && (name.equals("home") || name.equals("delhome"))) {
             if (args[0].contains(":") && sender.hasPermission("dyhomes.admin.others")) {
                 String[] parts = args[0].split(":", 2);
-                OfflinePlayer found = Commands.player(parts[0]);
+                OfflinePlayer found = Commands.knownPlayer(parts[0]);
                 if (found == null) return List.of();
                 return Commands.complete(args[0], homes.peek(found.getUniqueId()).stream()
                         .map(home -> parts[0] + ":" + home.name()).toList());
@@ -764,7 +811,7 @@ public class HomeCommands implements CommandExecutor, TabCompleter {
                 for (SharedHomeIndex.Entry entry : sharedHomes.sharedWith(player.getUniqueId())) options.add(entry.shown());
             return Commands.complete(args[0], options);
         }
-        if (args.length == 1 && (name.equals("renamehome") || name.equals("homedesc"))) {
+        if (args.length == 1 && (name.equals("renamehome") || name.equals("homedesc") || name.equals("sethome"))) {
             return Commands.complete(args[0], homes.homes(player.getUniqueId()).stream().map(Home::name).toList());
         }
         if (name.equals("homeinvite") || name.equals("homeuninvite")) {
@@ -788,7 +835,8 @@ public class HomeCommands implements CommandExecutor, TabCompleter {
         if (args.length == 2 && (name.equals("home") || name.equals("phome"))) {
             return Commands.complete(args[1], List.of(messages.get(sender, "words.force")));
         }
-        if (args.length == 2 && name.equals("delhome") && plugin.getConfig().getBoolean("homes.delete-confirm", false)) {
+        if (args.length == 2 && (name.equals("delhome") && plugin.getConfig().getBoolean("homes.delete-confirm", false)
+                || name.equals("sethome") && plugin.getConfig().getBoolean("homes.overwrite-confirm", false))) {
             return Commands.complete(args[1], List.of(messages.get(sender, "words.confirm")));
         }
         if (args.length == 1 && name.equals("homes") && sender.hasPermission("dyhomes.admin.others")) {

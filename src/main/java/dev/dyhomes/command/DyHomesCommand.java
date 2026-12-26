@@ -80,17 +80,16 @@ public class DyHomesCommand implements CommandExecutor, TabCompleter {
             for (String line : lines) sender.sendMessage(line);
             return;
         }
-        int pages = Math.max(1, (lines.size() + HELP_PAGE_SIZE - 1) / HELP_PAGE_SIZE);
-        int page = 1;
+        int wanted = 1;
         try {
-            if (pageArgument != null) page = Integer.parseInt(pageArgument.trim());
+            if (pageArgument != null) wanted = Integer.parseInt(pageArgument.trim());
         } catch (NumberFormatException ignored) {
             // Not a number: the first page.
         }
-        page = Math.max(1, Math.min(pages, page));
+        Commands.Page<String> page = Commands.Page.of(lines, HELP_PAGE_SIZE, wanted);
         sender.sendMessage(header);
-        for (String line : lines.subList((page - 1) * HELP_PAGE_SIZE, Math.min(lines.size(), page * HELP_PAGE_SIZE))) helpLine(target, line);
-        if (pages > 1) helpFooter(target, page, pages);
+        for (String line : page.items()) helpLine(target, line);
+        Commands.pageFooter(sender, messages, page, "/dyhomes help ");
     }
 
     /** One help line; its command is typed into the chat box when clicked. */
@@ -108,24 +107,6 @@ public class DyHomesCommand implements CommandExecutor, TabCompleter {
             parts.add(part);
         }
         if (!send(player, parts)) player.sendMessage(line);
-    }
-
-    private void helpFooter(Player player, int page, int pages) {
-        Map<String, String> values = Map.of("{page}", String.valueOf(page), "{pages}", String.valueOf(pages));
-        List<BaseComponent> parts = new ArrayList<>();
-        if (page > 1) pageButton(player, parts, "help.previous", page - 1);
-        for (BaseComponent part : TextComponent.fromLegacyText(messages.get(player, "help.page", values))) parts.add(part);
-        if (page < pages) pageButton(player, parts, "help.next", page + 1);
-        if (!send(player, parts)) player.sendMessage(messages.get(player, "help.page", values));
-    }
-
-    private void pageButton(Player player, List<BaseComponent> parts, String key, int target) {
-        Text hover = new Text(messages.get(player, "help.hover-page", Map.of("{page}", String.valueOf(target))));
-        for (BaseComponent part : TextComponent.fromLegacyText(messages.get(player, key))) {
-            part.setClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/dyhomes help " + target));
-            part.setHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, hover));
-            parts.add(part);
-        }
     }
 
     private static boolean send(Player player, List<BaseComponent> parts) {
@@ -256,8 +237,10 @@ public class DyHomesCommand implements CommandExecutor, TabCompleter {
     /** Adds what DyHomes does not have yet: homes, warps, kept, failed. Never replaces an existing entry. */
     private int[] apply(EssentialsImporter.Result read, Map<java.util.UUID, String> names) {
         int addedHomes = 0, addedWarps = 0, addedSpawn = 0, kept = 0, failed = 0;
-        List<java.util.UUID> touched = new ArrayList<>();
+        java.util.Set<java.util.UUID> owners = new java.util.HashSet<>();
+        List<PublicHomeIndex.Entry> opened = new ArrayList<>();
         for (Home home : read.homes) {
+            owners.add(home.owner());
             if (homes.home(home.owner(), home.name()).isPresent()) {
                 kept++;
                 continue;
@@ -265,17 +248,17 @@ public class DyHomesCommand implements CommandExecutor, TabCompleter {
             try {
                 homes.put(home);
                 addedHomes++;
-                touched.add(home.owner());
                 if (home.publicHome()) {
                     String owner = names.get(home.owner());
                     if (owner == null) owner = plugin.getServer().getOfflinePlayer(home.owner()).getName();
                     if (owner == null) owner = home.owner().toString().substring(0, 8);
-                    publicHomes.update(home, owner, true);
+                    opened.add(new PublicHomeIndex.Entry(home.owner(), owner, home.name()));
                 }
             } catch (IOException failure) {
                 failed++;
             }
         }
+        publicHomes.addAll(opened);
         for (Warp warp : read.warps) {
             if (warps.warp(warp.name()).isPresent()) {
                 kept++;
@@ -296,8 +279,8 @@ public class DyHomesCommand implements CommandExecutor, TabCompleter {
                 failed++;
             }
         }
-        // Offline players' homes need not stay in memory after the import.
-        for (java.util.UUID owner : touched) if (plugin.getServer().getPlayer(owner) == null) homes.unload(owner);
+        // Homes of offline players need not stay in memory after the import, whether or not a home was added.
+        for (java.util.UUID owner : owners) if (plugin.getServer().getPlayer(owner) == null) homes.unload(owner);
         return new int[]{addedHomes, addedWarps, addedSpawn, kept, failed};
     }
 
